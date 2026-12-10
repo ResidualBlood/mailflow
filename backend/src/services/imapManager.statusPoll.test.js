@@ -16,11 +16,11 @@ vi.mock('./spamPipeline.js', () => ({ classifyAndTagMessage: vi.fn() }));
 vi.mock('./mailAccess.js', () => ({ getAccountAddresses: vi.fn(async () => []) }));
 
 const POLL_MS = 4000;
-let ImapManager, parseStatusPollMs, STATUS_POLL_DEGRADED_MS, providerProfile, PROVIDERS, makeClientCfg, persistentClientOpts, AUTO_IDLE_DELAY_MS, RealImapFlow;
+let ImapManager, parseStatusPollMs, STATUS_POLL_DEGRADED_MS, STATUS_POLL_RECOVER_AFTER, providerProfile, PROVIDERS, makeClientCfg, persistentClientOpts, AUTO_IDLE_DELAY_MS, RealImapFlow;
 
 beforeAll(async () => {
   vi.stubEnv('IMAP_STATUS_POLL_MS', String(POLL_MS));
-  ({ ImapManager, parseStatusPollMs, STATUS_POLL_DEGRADED_MS, providerProfile, makeClientCfg, persistentClientOpts, AUTO_IDLE_DELAY_MS } = await import('./imapManager.js'));
+  ({ ImapManager, parseStatusPollMs, STATUS_POLL_DEGRADED_MS, STATUS_POLL_RECOVER_AFTER, providerProfile, makeClientCfg, persistentClientOpts, AUTO_IDLE_DELAY_MS } = await import('./imapManager.js'));
   ({ ImapFlow: RealImapFlow } = await vi.importActual('imapflow'));
   ({ PROVIDERS } = await import('./providers.js'));
   vi.unstubAllEnvs();
@@ -55,6 +55,7 @@ function setup(host, { selected = null } = {}) {
   return { mgr, account, client, server };
 }
 const degradedAlerts = mgr => mgr.broadcast.mock.calls.filter(([e]) => e.type === 'status_poll_degraded');
+const recoveredEvents = mgr => mgr.broadcast.mock.calls.filter(([e]) => e.type === 'status_poll_recovered');
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
@@ -212,28 +213,115 @@ describe('INBOX polling on the persistent connection (#802)', () => {
     expect(degradedAlerts(mgr)).toHaveLength(1);
   });
 
-  it('a dropped persistent connection degrades too, and the slower interval survives a reconnect', async () => {
+  it('a dropped persistent connection degrades too, and a new connection polls at the normal interval again', async () => {
     const { mgr, account, client } = setup('imap.exmail.qq.com');
     mgr._startStatusPoll(account);
     mgr.connections.delete(account.id);
     await vi.advanceTimersByTimeAsync(POLL_MS);
     expect(degradedAlerts(mgr)).toHaveLength(1);
-    mgr._stopStatusPoll(account.id);
     mgr.connections.set(account.id, client);
     mgr._startStatusPoll(account);
-    await vi.advanceTimersByTimeAsync(STATUS_POLL_DEGRADED_MS - 1);
-    expect(client.status).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
+    expect(recoveredEvents(mgr)).toEqual([[{ type: 'status_poll_recovered', accountId: account.id, intervalMs: POLL_MS }, account.user_id]]);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
     expect(client.status).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves the connection to a running sync', async () => {
+  it(`recovers the normal interval after ${3} polls in a row succeed, with one status_poll_recovered`, async () => {
+    const { mgr, account, client, server } = setup('imap.qq.com');
+    mgr._startStatusPoll(account);
+    server.fail = new Error('Connection not available');
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(degradedAlerts(mgr)).toHaveLength(1);
+    server.fail = null;
+    await vi.advanceTimersByTimeAsync(STATUS_POLL_RECOVER_AFTER * STATUS_POLL_DEGRADED_MS);
+    expect(client.status).toHaveBeenCalledTimes(1 + STATUS_POLL_RECOVER_AFTER);
+    expect(recoveredEvents(mgr)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(client.status).toHaveBeenCalledTimes(2 + STATUS_POLL_RECOVER_AFTER);
+  });
+
+  it('a failure in the streak starts the count again', async () => {
+    const { mgr, account, server } = setup('imap.qq.com');
+    mgr._startStatusPoll(account);
+    server.fail = new Error('Connection not available');
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    server.fail = null;
+    await vi.advanceTimersByTimeAsync((STATUS_POLL_RECOVER_AFTER - 1) * STATUS_POLL_DEGRADED_MS);
+    server.fail = new Error('Connection not available');
+    await vi.advanceTimersByTimeAsync(STATUS_POLL_DEGRADED_MS);
+    server.fail = null;
+    await vi.advanceTimersByTimeAsync((STATUS_POLL_RECOVER_AFTER - 1) * STATUS_POLL_DEGRADED_MS);
+    expect(recoveredEvents(mgr)).toHaveLength(0);
+    expect(degradedAlerts(mgr)).toHaveLength(1);
+  });
+
+  it('the sync tick reconnect path restarts polling at the normal interval', async () => {
+    const { query } = await import('./db.js');
+    const { ImapFlow } = await import('imapflow');
+    const { getConnectionPolicy } = await import('./connectionPolicy.js');
+    const { resolveForConnection } = await import('./hostValidation.js');
+    const { mgr, account, client } = setup('imap.qq.com');
+    mgr._syncTick = ImapManager.prototype._syncTick;
+    mgr.syncMessages = vi.fn(async () => ({}));
+    mgr.syncFolders = vi.fn(async () => {});
+    mgr._startStatusPoll(account);
+    mgr.connections.delete(account.id);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(degradedAlerts(mgr)).toHaveLength(1);
+    getConnectionPolicy.mockResolvedValue({ allowPrivateHosts: true, allowInsecureTls: true });
+    resolveForConnection.mockResolvedValue({ host: '127.0.0.1', addresses: ['127.0.0.1'], servername: null });
+    query.mockResolvedValue({ rows: [{ ...account, enabled: true, imap_port: 993, imap_tls: true, auth_user: 'me', auth_pass: 'enc' }] });
+    client.connect = vi.fn(async () => {});
+    ImapFlow.mockImplementation(function () { return client; });
+    await mgr._syncTick(account).catch(() => {});
+    query.mockResolvedValue({ rows: [] });
+    expect(mgr.connections.get(account.id)).toBe(client);
+    expect(recoveredEvents(mgr)).toHaveLength(1);
+    const before = client.status.mock.calls.length + client.noop.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(client.status.mock.calls.length + client.noop.mock.calls.length).toBe(before + 1);
+  });
+
+  it('a poll that times out closes the connection and hands it to the reconnect at once', async () => {
+    const { mgr, account, client } = setup('imap.qq.com', { selected: 'INBOX' });
+    client.close = vi.fn();
+    client.noop = vi.fn(() => new Promise(() => {}));
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(POLL_MS + 15000);
+    expect(client.close).toHaveBeenCalledTimes(1);
+    expect(mgr.connections.has(account.id)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mgr._syncTick).toHaveBeenCalledTimes(1);
+  });
+
+  it('a poll held off by a running sync runs as soon as the sync ends', async () => {
+    const { mgr, account, client, server } = setup('imap.qq.com');
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    mgr.syncingAccounts.add(account.id);
+    server.messages = 6;
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(client.status).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(100);
+    mgr.syncingAccounts.delete(account.id);
+    mgr._syncAgainIfMailArrived(account);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(client.status).toHaveBeenCalledTimes(2);
+    expect(mgr._syncTick).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the connection to a running sync, and does not resync because of it', async () => {
     const { mgr, account, client } = setup('imap.qq.com');
     mgr.syncingAccounts.add(account.id);
     mgr._startStatusPoll(account);
     await vi.advanceTimersByTimeAsync(3 * POLL_MS);
     expect(client.status).not.toHaveBeenCalled();
     expect(degradedAlerts(mgr)).toHaveLength(0);
+    mgr.syncingAccounts.delete(account.id);
+    mgr._syncAgainIfMailArrived(account);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(client.status).toHaveBeenCalledTimes(1);
+    expect(mgr._syncTick).not.toHaveBeenCalled();
   });
 
   it('stops when the account is disconnected', async () => {

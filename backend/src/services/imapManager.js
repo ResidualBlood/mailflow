@@ -413,14 +413,16 @@ export function persistentEligible(orderedHostAccountIds, accountId, cap) {
 // `maxPersistentPerHost` (none do by default, so no provider is capped unless an operator opts in).
 const PERSISTENT_CAP_ENV = parsePersistentCap(process.env.IMAP_MAX_PERSISTENT_PER_HOST);
 
-// STATUS INBOX polling for statusPoll providers (#802). An error or a dropped connection slows the
-// account to STATUS_POLL_DEGRADED_MS for the rest of the process, in case the provider is limiting us.
+// INBOX polling for statusPoll providers (#802). An error or a dropped connection slows the account
+// to STATUS_POLL_DEGRADED_MS, in case the provider is limiting us, until STATUS_POLL_RECOVER_AFTER
+// polls in a row succeed or the connection is replaced.
 export function parseStatusPollMs(raw) {
   const n = Number.parseInt(raw, 10);
   return Number.isInteger(n) && n >= 1000 ? n : 10000;
 }
 export const STATUS_POLL_MS = parseStatusPollMs(process.env.IMAP_STATUS_POLL_MS);
 export const STATUS_POLL_DEGRADED_MS = 30000;
+export const STATUS_POLL_RECOVER_AFTER = 3;
 const STATUS_POLL_TIMEOUT_MS = 15000;
 
 // Decide a folder's sync fetch strategy from its CONDSTORE modseq state. Pure and total so
@@ -2975,7 +2977,7 @@ export class ImapManager {
     this._pendingFlagSync = new Set(); // accountId — flag sync was skipped because a full sync was running; drain after sync
     this._pendingNewMail = new Set(); // accountId — new mail (EXISTS) arrived while a sync was running; sync again after it
     this._statusPolls = new Map(); // accountId -> { timer, stopped, messages, uidNext } (statusPoll providers)
-    this._statusPollDegraded = new Set(); // accountId — STATUS polling slowed after an error; survives a reconnect
+    this._statusPollDegraded = new Set(); // accountId — INBOX polling slowed after an error
     // accountId -> how many times it was disconnected; a connect in flight stops when it changes.
     this._disconnectGeneration = new Map();
     // `${accountId}\n${folder}` -> how many mark-all-reads of it are still writing to the server.
@@ -3458,19 +3460,27 @@ export class ImapManager {
   // STATUS of the selected mailbox may answer from the session's frozen view (RFC 3501 6.3.10;
   // measured on Yahoo, see refreshSelectedMailbox). Otherwise it asks STATUS INBOX, and also counts
   // UIDNEXT growth with an unchanged count (a delivery and an expunge between two polls).
+  // Started on every connect and reconnect, at the normal interval: a failure slows only the
+  // connection it happened on.
   _startStatusPoll(account) {
     if (!providerProfile(account).statusPoll || this._pollOnlyAccounts.has(account.id)) return;
     this._stopStatusPoll(account.id);
-    const state = { timer: null, stopped: false, messages: null, uidNext: null };
+    this._recoverStatusPoll(account, 'reconnected');
+    const state = { timer: null, stopped: false, busy: false, owed: false, okStreak: 0, messages: null, uidNext: null };
     this._statusPolls.set(account.id, state);
     const schedule = () => {
       if (state.stopped) return;
+      clearTimeout(state.timer);
       const ms = this._statusPollDegraded.has(account.id) ? STATUS_POLL_DEGRADED_MS : STATUS_POLL_MS;
       state.timer = setTimeout(() => { poll().finally(schedule); }, ms);
     };
     const poll = async () => {
-      // The running sync owns the connection; a poll queued behind its FETCH proves nothing.
-      if (state.stopped || this.syncingAccounts.has(account.id) || this.connectingAccounts.has(account.id)) return;
+      if (state.stopped || state.busy || this.connectingAccounts.has(account.id)) return;
+      // The running sync owns the connection, and a poll queued behind its FETCH proves nothing.
+      // Owed instead, and run the moment the sync ends (_syncAgainIfMailArrived).
+      if (this.syncingAccounts.has(account.id)) { state.owed = true; return; }
+      state.owed = false;
+      state.busy = true;
       const client = this.connections.get(account.id);
       try {
         if (!client || !client.usable) throw new Error('persistent connection lost');
@@ -3478,21 +3488,36 @@ export class ImapManager {
           await raceTimeout(refreshSelectedMailbox(client), STATUS_POLL_TIMEOUT_MS, 'NOOP poll');
           state.messages = client.mailbox?.path === 'INBOX' ? client.mailbox.exists ?? null : null;
           state.uidNext = null;
-          return;
+        } else {
+          const status = await raceTimeout(client.status('INBOX', { messages: true, uidNext: true }), STATUS_POLL_TIMEOUT_MS, 'STATUS poll');
+          if (state.stopped) return;
+          const messages = Number(status?.messages);
+          const uidNext = Number(status?.uidNext);
+          if (!Number.isSafeInteger(messages) || messages < 0) throw new Error('Incomplete STATUS response');
+          const grew = state.messages !== null && (messages > state.messages
+            || (Number.isSafeInteger(uidNext) && state.uidNext !== null && uidNext > state.uidNext));
+          if (grew) this._onNewMail(account, 'STATUS', messages, state.messages);
+          state.messages = messages;
+          if (Number.isSafeInteger(uidNext)) state.uidNext = uidNext;
         }
-        const status = await raceTimeout(client.status('INBOX', { messages: true, uidNext: true }), STATUS_POLL_TIMEOUT_MS, 'STATUS poll');
-        if (state.stopped) return;
-        const messages = Number(status?.messages);
-        const uidNext = Number(status?.uidNext);
-        if (!Number.isSafeInteger(messages) || messages < 0) throw new Error('Incomplete STATUS response');
-        const grew = state.messages !== null && (messages > state.messages
-          || (Number.isSafeInteger(uidNext) && state.uidNext !== null && uidNext > state.uidNext));
-        if (grew) this._onNewMail(account, 'STATUS', messages, state.messages);
-        state.messages = messages;
-        if (Number.isSafeInteger(uidNext)) state.uidNext = uidNext;
+        if (this._statusPollDegraded.has(account.id) && ++state.okStreak >= STATUS_POLL_RECOVER_AFTER) {
+          this._recoverStatusPoll(account, `${state.okStreak} polls in a row succeeded`);
+        }
       } catch (err) {
         if (state.stopped) return;
+        state.okStreak = 0;
         const detail = extractImapError(err);
+        // A command that never answered still holds the connection's queue, and every later
+        // command, the next sync included, would wait behind it. Close it and let the sync's
+        // reconnect take over now, as the pool does with a refresh that timed out.
+        if (/^(NOOP|STATUS) poll timeout/.test(err?.message || '')
+          && client && this.connections.get(account.id) === client) {
+          this.connections.delete(account.id);
+          try { client.close(); } catch { /* already closed */ }
+          setImmediate(() => {
+            this._syncTick(account).catch(e => console.warn(`Reconnect after a stalled poll failed for ${logAccount(account)}:`, e.message));
+          });
+        }
         if (this._statusPollDegraded.has(account.id)) {
           logger.debug(`STATUS poll for ${logAccount(account)}: ${detail}`);
           return;
@@ -3500,10 +3525,19 @@ export class ImapManager {
         this._statusPollDegraded.add(account.id);
         console.warn(`STATUS poll for ${logAccount(account)} failed (${detail}); slowing it to every ${STATUS_POLL_DEGRADED_MS / 1000}s in case the provider is limiting us`);
         this.broadcast({ type: 'status_poll_degraded', accountId: account.id, intervalMs: STATUS_POLL_DEGRADED_MS, error: detail }, account.user_id);
+      } finally {
+        state.busy = false;
       }
     };
-    console.log(`STATUS poll armed for ${logAccount(account)}, every ${(this._statusPollDegraded.has(account.id) ? STATUS_POLL_DEGRADED_MS : STATUS_POLL_MS) / 1000}s`);
+    state.pollNow = () => { if (!state.stopped) poll().finally(schedule); };
+    console.log(`STATUS poll armed for ${logAccount(account)}, every ${STATUS_POLL_MS / 1000}s`);
     schedule();
+  }
+
+  _recoverStatusPoll(account, reason) {
+    if (!this._statusPollDegraded.delete(account.id)) return;
+    console.log(`STATUS poll for ${logAccount(account)} back to every ${STATUS_POLL_MS / 1000}s (${reason})`);
+    this.broadcast({ type: 'status_poll_recovered', accountId: account.id, intervalMs: STATUS_POLL_MS }, account.user_id);
   }
 
   _stopStatusPoll(accountId) {
@@ -4167,6 +4201,7 @@ export class ImapManager {
           // (#360) — activeClient is that same pendingClient, so it's already covered here.
           this._attachIdleListeners(activeClient, syncAccount);
           this.connections.set(account.id, activeClient);
+          this._startStatusPoll(account);
           await this._onReconnectSuccess(account);
           console.log(`Reconnected ${logAccount(syncAccount)}`);
         } catch (reconnErr) {
@@ -4325,8 +4360,13 @@ export class ImapManager {
   }
 
   // New mail that arrived while a sync was running (the `exists` listener queued it): sync once more.
+  // Otherwise run an INBOX poll the sync held off.
   _syncAgainIfMailArrived(account) {
-    if (!this._pendingNewMail.delete(account.id)) return;
+    if (!this._pendingNewMail.delete(account.id)) {
+      const poll = this._statusPolls.get(account.id);
+      if (poll?.owed) poll.pollNow();
+      return;
+    }
     console.log(`IMAP EXISTS: new mail for ${logAccount(account)} arrived during a sync, syncing again`);
     setImmediate(() => {
       this._syncTick(account).catch(err =>

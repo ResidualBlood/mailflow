@@ -1,0 +1,181 @@
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { EventEmitter } from 'node:events';
+
+vi.mock('imapflow', () => ({ ImapFlow: vi.fn() }));
+vi.mock('./db.js', () => ({ query: vi.fn(async () => ({ rows: [] })) }));
+vi.mock('./messageParser.js', () => ({ parseMessage: vi.fn(), buildSnippetFromHtml: vi.fn(), snippetFromBody: vi.fn(), decodeMimeWords: vi.fn(), detectBulkFromParsedHeaders: vi.fn(), parseRawHeaders: vi.fn(), enrichParsedMetadata: vi.fn((p) => p) }));
+vi.mock('../routes/oauth.js', () => ({ refreshMicrosoftToken: vi.fn(), refreshGoogleToken: vi.fn() }));
+vi.mock('./emailSanitizer.js', () => ({ sanitizeEmail: vi.fn() }));
+vi.mock('./encryption.js', () => ({ decrypt: vi.fn(() => 'pw') }));
+vi.mock('./aiProvider.js', () => ({ getAiStatus: vi.fn(), completeText: vi.fn() }));
+vi.mock('./pushNotifications.js', () => ({ sendPushToUser: vi.fn() }));
+vi.mock('../utils/redact.js', () => ({ redactEmail: vi.fn(() => 'a***@example.com') }));
+vi.mock('./hostValidation.js', () => ({ resolveForConnection: vi.fn(), createPinnedLookup: vi.fn() }));
+vi.mock('./connectionPolicy.js', () => ({ getConnectionPolicy: vi.fn() }));
+vi.mock('./spamPipeline.js', () => ({ classifyAndTagMessage: vi.fn() }));
+vi.mock('./mailAccess.js', () => ({ getAccountAddresses: vi.fn(async () => []) }));
+
+const POLL_MS = 4000;
+let ImapManager, parseStatusPollMs, STATUS_POLL_DEGRADED_MS, providerProfile, PROVIDERS;
+
+beforeAll(async () => {
+  vi.stubEnv('IMAP_STATUS_POLL_MS', String(POLL_MS));
+  ({ ImapManager, parseStatusPollMs, STATUS_POLL_DEGRADED_MS, providerProfile } = await import('./imapManager.js'));
+  ({ PROVIDERS } = await import('./providers.js'));
+  vi.unstubAllEnvs();
+});
+
+let seq = 0;
+function setup(host, { inboxSelected = false } = {}) {
+  const account = { id: `acct-802-${++seq}`, user_id: 'u1', imap_host: host, email_address: 'me@example.test' };
+  const server = { messages: 5, uidNext: 10, fail: null };
+  const client = new EventEmitter();
+  client.usable = true;
+  client.mailbox = inboxSelected ? { path: 'INBOX', exists: server.messages } : false;
+  client.status = vi.fn(async () => {
+    if (server.fail) throw server.fail;
+    if (client.mailbox?.path === 'INBOX' && client.mailbox.exists !== server.messages) {
+      const prevCount = client.mailbox.exists;
+      client.mailbox.exists = server.messages;
+      client.emit('exists', { path: 'INBOX', count: server.messages, prevCount });
+    }
+    return { path: 'INBOX', messages: server.messages, uidNext: server.uidNext };
+  });
+  const mgr = new ImapManager({ clients: new Set() });
+  mgr.broadcast = vi.fn();
+  mgr._syncTick = vi.fn(async () => {});
+  mgr._attachIdleListeners(client, account);
+  mgr.connections.set(account.id, client);
+  return { mgr, account, client, server };
+}
+const degradedAlerts = mgr => mgr.broadcast.mock.calls.filter(([e]) => e.type === 'status_poll_degraded');
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
+
+describe('statusPolled provider profile (#802)', () => {
+  it.each([
+    'imap.qq.com', 'imap.exmail.qq.com', 'imap.126.com', 'imap.163.com', 'imap.qiye.163.com',
+    'imap.yeah.net', 'imap.aliyun.com', 'imap.qiye.aliyun.com', 'imap.mxhichina.com',
+  ])('%s polls STATUS with IDLE off', host => {
+    const profile = providerProfile({ imap_host: host });
+    expect(profile).toBe(PROVIDERS.statusPolled);
+    expect(profile.usesIdle).toBe(false);
+    expect(profile.statusPoll).toBe(true);
+  });
+
+  it.each(['qq.com.example.org', 'notqq.com', 'imap.qq.co', 'aliyun.com.example.org', 'imap.gmail.com', 'imap.example.com'])(
+    '%s does not', host => {
+      expect(providerProfile({ imap_host: host }).statusPoll).toBeFalsy();
+    });
+
+  it('reads the interval from IMAP_STATUS_POLL_MS, defaulting to 10s', () => {
+    expect(parseStatusPollMs('4000')).toBe(4000);
+    expect(parseStatusPollMs(undefined)).toBe(10000);
+    expect(parseStatusPollMs('')).toBe(10000);
+    expect(parseStatusPollMs('500')).toBe(10000);
+  });
+});
+
+describe('STATUS INBOX polling on the persistent connection (#802)', () => {
+  it.each(['imap.gmail.com', 'imap.example.com', 'imap.mail.me.com'])('%s: a provider with reliable IDLE is never polled', async host => {
+    const { mgr, account, client } = setup(host);
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(client.status).not.toHaveBeenCalled();
+    expect(mgr._statusPolls.has(account.id)).toBe(false);
+  });
+
+  it('polls an unreliable provider on the configured interval, over the persistent connection', async () => {
+    const { mgr, account, client } = setup('imap.qiye.aliyun.com');
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(POLL_MS - 1);
+    expect(client.status).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(client.status).toHaveBeenCalledTimes(1);
+    expect(client.status).toHaveBeenCalledWith('INBOX', { messages: true, uidNext: true });
+    await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+    expect(client.status).toHaveBeenCalledTimes(3);
+    expect(mgr._syncTick).not.toHaveBeenCalled();
+  });
+
+  it('hands new mail found by STATUS to the sync, with an exists_hint', async () => {
+    const { mgr, account, server } = setup('imap.qq.com');
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    server.messages = 6; server.uidNext = 11;
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(mgr._syncTick).toHaveBeenCalledTimes(1);
+    expect(mgr.broadcast).toHaveBeenCalledWith({ type: 'exists_hint', accountId: account.id, delta: 1 }, account.user_id);
+  });
+
+  it('syncs when UIDNEXT grows though the count does not (one delivered, one expunged)', async () => {
+    const { mgr, account, server } = setup('imap.163.com');
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    server.uidNext = 11;
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(mgr._syncTick).toHaveBeenCalledTimes(1);
+  });
+
+  it('syncs once, not twice, when the INBOX is selected and imapflow raised EXISTS itself', async () => {
+    const { mgr, account, server } = setup('imap.qq.com', { inboxSelected: true });
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    server.messages = 6; server.uidNext = 11;
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(mgr._syncTick).toHaveBeenCalledTimes(1);
+  });
+
+  it('a NO response slows polling to 30s and raises one status_poll_degraded event', async () => {
+    const { mgr, account, client, server } = setup('imap.qq.com');
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    server.fail = Object.assign(new Error('Command failed'), { responseStatus: 'NO', responseText: 'Too many commands' });
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(client.status).toHaveBeenCalledTimes(2);
+    expect(degradedAlerts(mgr)).toEqual([[
+      { type: 'status_poll_degraded', accountId: account.id, intervalMs: STATUS_POLL_DEGRADED_MS, error: expect.any(String) },
+      account.user_id,
+    ]]);
+    await vi.advanceTimersByTimeAsync(STATUS_POLL_DEGRADED_MS - 1);
+    expect(client.status).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(client.status).toHaveBeenCalledTimes(3);
+    expect(degradedAlerts(mgr)).toHaveLength(1);
+  });
+
+  it('a dropped persistent connection degrades too, and the slower interval survives a reconnect', async () => {
+    const { mgr, account, client } = setup('imap.exmail.qq.com');
+    mgr._startStatusPoll(account);
+    mgr.connections.delete(account.id);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(degradedAlerts(mgr)).toHaveLength(1);
+    mgr._stopStatusPoll(account.id);
+    mgr.connections.set(account.id, client);
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(STATUS_POLL_DEGRADED_MS - 1);
+    expect(client.status).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(client.status).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the connection to a running sync', async () => {
+    const { mgr, account, client } = setup('imap.qq.com');
+    mgr.syncingAccounts.add(account.id);
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(3 * POLL_MS);
+    expect(client.status).not.toHaveBeenCalled();
+    expect(degradedAlerts(mgr)).toHaveLength(0);
+  });
+
+  it('stops when the account is disconnected', async () => {
+    const { mgr, account, client } = setup('imap.qq.com');
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    await mgr.disconnectAccount(account.id);
+    await vi.advanceTimersByTimeAsync(5 * POLL_MS);
+    expect(client.status).toHaveBeenCalledTimes(1);
+    expect(mgr._statusPolls.has(account.id)).toBe(false);
+  });
+});

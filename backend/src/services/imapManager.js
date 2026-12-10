@@ -406,6 +406,16 @@ export function persistentEligible(orderedHostAccountIds, accountId, cap) {
 // `maxPersistentPerHost` (none do by default, so no provider is capped unless an operator opts in).
 const PERSISTENT_CAP_ENV = parsePersistentCap(process.env.IMAP_MAX_PERSISTENT_PER_HOST);
 
+// STATUS INBOX polling for statusPoll providers (#802). An error or a dropped connection slows the
+// account to STATUS_POLL_DEGRADED_MS for the rest of the process, in case the provider is limiting us.
+export function parseStatusPollMs(raw) {
+  const n = Number.parseInt(raw, 10);
+  return Number.isInteger(n) && n >= 1000 ? n : 10000;
+}
+export const STATUS_POLL_MS = parseStatusPollMs(process.env.IMAP_STATUS_POLL_MS);
+export const STATUS_POLL_DEGRADED_MS = 30000;
+const STATUS_POLL_TIMEOUT_MS = 15000;
+
 // Decide a folder's sync fetch strategy from its CONDSTORE modseq state. Pure and total so
 // it can be exhaustively unit-tested — it is the load-bearing correctness decision for delta
 // sync. A nonempty server mailbox with no local UID is an incomplete cache whose modseq
@@ -2955,6 +2965,8 @@ export class ImapManager {
     this._expungeDebounceTimers = new Map(); // accountId -> debounce timer for expunge reconciles
     this._pendingFlagSync = new Set(); // accountId — flag sync was skipped because a full sync was running; drain after sync
     this._pendingNewMail = new Set(); // accountId — new mail (EXISTS) arrived while a sync was running; sync again after it
+    this._statusPolls = new Map(); // accountId -> { timer, stopped, messages, uidNext } (statusPoll providers)
+    this._statusPollDegraded = new Set(); // accountId — STATUS polling slowed after an error; survives a reconnect
     // accountId -> how many times it was disconnected; a connect in flight stops when it changes.
     this._disconnectGeneration = new Map();
     // `${accountId}\n${folder}` -> how many mark-all-reads of it are still writing to the server.
@@ -3403,37 +3415,101 @@ export class ImapManager {
     }
   }
 
+  // The hand-off for new INBOX mail, whether an EXISTS or a STATUS poll noticed it.
+  _onNewMail(account, via, count, prevCount) {
+    // Push an optimistic delta to the frontend immediately so the unread badge
+    // updates without waiting for the full IMAP fetch + DB insert cycle.
+    // Guard on typeof prevCount: during initial mailbox select ImapFlow may
+    // emit exists with prevCount=undefined, which would produce a wrong delta.
+    if (typeof count === 'number' && typeof prevCount === 'number' && count > prevCount) {
+      this.broadcast(
+        { type: 'exists_hint', accountId: account.id, delta: count - prevCount },
+        account.user_id
+      );
+    }
+    if (this.syncingAccounts.has(account.id)) {
+      // The running sync may already have read the mailbox, so this message could miss it and
+      // wait for the next interval tick, a minute away. Two messages a moment apart, or new
+      // mail while a fresh account's first syncs run, did exactly that. Sync again once it ends.
+      this._pendingNewMail.add(account.id);
+      return;
+    }
+    // Named for the IMAP response that fired it, NOT for IDLE. An untagged EXISTS arrives
+    // during IDLE *or* as an unsolicited response to any polled command, so the old
+    // "IMAP IDLE:" prefix asserted push was working on connections that were only polling —
+    // which is precisely how a total absence of IDLE stayed invisible for months.
+    console.log(`IMAP ${via}: new mail for ${logAccount(account)} (${prevCount} → ${count})`);
+    this._syncTick(account).catch(err =>
+      console.warn(`${via}-triggered sync error for ${logAccount(account)}:`, err.message)
+    );
+  }
+
+  // New-mail detection for statusPoll providers, over the persistent connection: no extra login.
+  // A STATUS of the selected mailbox makes imapflow emit 'exists' itself, which the listener above
+  // already hands off, so this hands off only what that did not: the INBOX was not selected, or
+  // UIDNEXT grew while the count did not (a delivery and an expunge between two polls).
+  _startStatusPoll(account) {
+    if (!providerProfile(account).statusPoll || this._pollOnlyAccounts.has(account.id)) return;
+    this._stopStatusPoll(account.id);
+    const state = { timer: null, stopped: false, messages: null, uidNext: null };
+    this._statusPolls.set(account.id, state);
+    const schedule = () => {
+      if (state.stopped) return;
+      const ms = this._statusPollDegraded.has(account.id) ? STATUS_POLL_DEGRADED_MS : STATUS_POLL_MS;
+      state.timer = setTimeout(() => { poll().finally(schedule); }, ms);
+    };
+    const poll = async () => {
+      // The running sync owns the connection; a STATUS queued behind its FETCH proves nothing.
+      if (state.stopped || this.syncingAccounts.has(account.id) || this.connectingAccounts.has(account.id)) return;
+      const client = this.connections.get(account.id);
+      let emitted = false;
+      const onExists = () => { emitted = true; };
+      try {
+        if (!client || !client.usable) throw new Error('persistent connection lost');
+        client.on('exists', onExists);
+        const status = await raceTimeout(client.status('INBOX', { messages: true, uidNext: true }), STATUS_POLL_TIMEOUT_MS, 'STATUS poll');
+        if (state.stopped) return;
+        const messages = Number(status?.messages);
+        const uidNext = Number(status?.uidNext);
+        if (!Number.isSafeInteger(messages) || messages < 0) throw new Error('Incomplete STATUS response');
+        const grew = state.messages !== null && (messages > state.messages
+          || (Number.isSafeInteger(uidNext) && state.uidNext !== null && uidNext > state.uidNext));
+        if (grew && !emitted) this._onNewMail(account, 'STATUS', messages, state.messages);
+        state.messages = messages;
+        if (Number.isSafeInteger(uidNext)) state.uidNext = uidNext;
+      } catch (err) {
+        if (state.stopped) return;
+        const detail = extractImapError(err);
+        if (this._statusPollDegraded.has(account.id)) {
+          logger.debug(`STATUS poll for ${logAccount(account)}: ${detail}`);
+          return;
+        }
+        this._statusPollDegraded.add(account.id);
+        console.warn(`STATUS poll for ${logAccount(account)} failed (${detail}); slowing it to every ${STATUS_POLL_DEGRADED_MS / 1000}s in case the provider is limiting us`);
+        this.broadcast({ type: 'status_poll_degraded', accountId: account.id, intervalMs: STATUS_POLL_DEGRADED_MS, error: detail }, account.user_id);
+      } finally {
+        client?.off('exists', onExists);
+      }
+    };
+    console.log(`STATUS poll armed for ${logAccount(account)}, every ${(this._statusPollDegraded.has(account.id) ? STATUS_POLL_DEGRADED_MS : STATUS_POLL_MS) / 1000}s`);
+    schedule();
+  }
+
+  _stopStatusPoll(accountId) {
+    const state = this._statusPolls.get(accountId);
+    if (!state) return;
+    state.stopped = true;
+    clearTimeout(state.timer);
+    this._statusPolls.delete(accountId);
+  }
+
   // Attach the three IDLE event listeners shared by both the initial connect path
   // and the in-_syncTick reconnect path. Centralised here so a fix in one place
   // automatically covers both code paths.
   _attachIdleListeners(client, account) {
     client.on('exists', ({ count, prevCount } = {}) => {
       if ((count ?? 0) <= (prevCount ?? 0)) return;
-      // Push an optimistic delta to the frontend immediately so the unread badge
-      // updates without waiting for the full IMAP fetch + DB insert cycle.
-      // Guard on typeof prevCount: during initial mailbox select ImapFlow may
-      // emit exists with prevCount=undefined, which would produce a wrong delta.
-      if (typeof count === 'number' && typeof prevCount === 'number') {
-        this.broadcast(
-          { type: 'exists_hint', accountId: account.id, delta: count - prevCount },
-          account.user_id
-        );
-      }
-      if (this.syncingAccounts.has(account.id)) {
-        // The running sync may already have read the mailbox, so this message could miss it and
-        // wait for the next interval tick, a minute away. Two messages a moment apart, or new
-        // mail while a fresh account's first syncs run, did exactly that. Sync again once it ends.
-        this._pendingNewMail.add(account.id);
-        return;
-      }
-      // Named for the IMAP response that fired it, NOT for IDLE. An untagged EXISTS arrives
-      // during IDLE *or* as an unsolicited response to any polled command, so the old
-      // "IMAP IDLE:" prefix asserted push was working on connections that were only polling —
-      // which is precisely how a total absence of IDLE stayed invisible for months.
-      console.log(`IMAP EXISTS: new mail for ${logAccount(account)} (${prevCount} → ${count})`);
-      this._syncTick(account).catch(err =>
-        console.warn(`IDLE-triggered sync error for ${logAccount(account)}:`, err.message)
-      );
+      this._onNewMail(account, 'EXISTS', count, prevCount);
     });
     // Flag changes (e.g. read/unread from another client) arrive as unsolicited
     // FETCH responses during IDLE. Debounce to coalesce rapid bulk changes
@@ -3626,6 +3702,7 @@ export class ImapManager {
 
       const intervalMs = this.userSyncIntervalMs.get(account.user_id) || 60000;
       this._startSyncInterval(account, intervalMs);
+      this._startStatusPoll(account);
       // Arm any plugin-declared background sync ticks whose isActive gate accepts this account
       // (e.g. GTD's label-folder tick when gtd_enabled). A plugin with no active tick for this
       // account starts no timer at all, so ticks stay inert when nobody uses the feature.
@@ -3682,6 +3759,7 @@ export class ImapManager {
     this._syncErrorState.delete(accountId);
     this._pendingFlagSync.delete(accountId);
     this._pendingNewMail.delete(accountId);
+    this._stopStatusPoll(accountId);
     const flagTimer = this._flagDebounceTimers.get(accountId);
     if (flagTimer) { clearTimeout(flagTimer); this._flagDebounceTimers.delete(accountId); }
     const expungeTimer = this._expungeDebounceTimers.get(accountId);

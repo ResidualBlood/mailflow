@@ -23,6 +23,8 @@
 // connectStaggerMs:     base gap between successive account connects at startup, to keep the
 //                       initial burst under a provider's per-IP connection rate limit.
 //                       Omitted → 200ms default. See connectStaggerFor(). (#218)
+// statusPoll:           poll STATUS INBOX on the persistent connection for new mail, every
+//                       IMAP_STATUS_POLL_MS. For providers whose IDLE push cannot be relied on.
 export const PROVIDERS = {
   google: {
     // Gmail folders are label memberships; matching Message-IDs are not proof of a move.
@@ -182,6 +184,25 @@ export const PROVIDERS = {
     poolPrewarm: false,
     secondaryOverPool: true,
   },
+  // Tencent (QQ / Exmail), NetEase (126 / 163 / yeah) and Alibaba (Aliyun / Qiye) accept IDLE
+  // but cannot be relied on to push over it (#802). Tencent hands a mailbox's push channel to
+  // whichever session selected INBOX last, so every sync, backfill and probe session left the IDLE
+  // session deaf while client.idling stayed true. NetEase does not advertise IDLE, and imapflow's
+  // NOOP fallback still reports idling. Alibaba pushed EXISTS 25-27s after the mail was in the
+  // mailbox in five of five deliveries. With IDLE off, the persistent connection asks STATUS
+  // INBOX instead.
+  statusPolled: {
+    batchSize: 100, batchDelay: 1500, errorDelay: 15000, batchesPerConn: 15,
+    connectStaggerMs: 500,
+    fetchBody: false,
+    pushesFlags: true,
+    snippetIndex: true,
+    speculativeFetch: true,
+    skipFolderPatterns: [],
+    skipFolderNames: [],
+    usesIdle: false,
+    statusPoll: true,
+  },
   generic: {
     batchSize: 100, batchDelay: 1500, errorDelay: 15000, batchesPerConn: 15,
     connectStaggerMs: 500, // unknown provider — moderate connect spacing (#218)
@@ -205,5 +226,8 @@ export function providerProfile(account) {
   // imap.zoho.com, imappro.zoho.com and Zoho's regional data centers (imap.zoho.eu, imap.zohocloud.ca
   // in Canada, and so on).
   if (/(^|\.)(zoho\.(com|eu|in|com\.au|jp|com\.cn|sa|uk)|zohocloud\.ca)$/.test(host)) return PROVIDERS.zoho;
+  // imap.qq.com, imap.exmail.qq.com, imap.126.com, imap.163.com, imap.qiye.163.com, imap.yeah.net,
+  // imap.aliyun.com, imap.qiye.aliyun.com and imap.mxhichina.com.
+  if (/(^|\.)(qq\.com|126\.com|163\.com|yeah\.net|aliyun\.com|mxhichina\.com)$/.test(host)) return PROVIDERS.statusPolled;
   return PROVIDERS.generic;
 }

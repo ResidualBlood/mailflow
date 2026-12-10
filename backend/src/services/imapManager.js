@@ -113,6 +113,13 @@ export async function dropBogusListPrefix(client, accountId, verdicts = listPref
 // host, retry once forcing IPv4-only, which sidesteps the stalled IPv6 handshake. Only a timeout
 // triggers the retry — refusals / auth / cert errors are not a family problem, so they propagate
 // unchanged. Returns a connected client the caller owns (it attaches its own 'close'/idle listeners).
+// Options for an account's persistent sync connection. A usesIdle:false provider gets no IDLE at
+// all on it, rather than imapflow's default one.
+export function persistentClientOpts(account, policy) {
+  const profile = providerProfile(account);
+  return { enableIdle: profile.usesIdle !== false, disableAutoIdle: profile.usesIdle === false, policy, idleKeepaliveMs: profile.idleKeepaliveMs };
+}
+
 async function connectImapClient(account, resolved, cfgOpts, timeoutMs, label) {
   const host = (account.imap_host || '').toLowerCase();
   let sawRefusal = false; // a provider refusal ('Connection not available' etc.) fired mid-attempt
@@ -2076,7 +2083,7 @@ export async function ensureFreshToken(account) {
 // resolved comes from resolveForConnection(), which limits sockets to the validated
 // address set so DNS rebinding cannot change the target between validation and connect.
 // policy: result of getConnectionPolicy() — gates TLS verification override.
-export function makeClientCfg(account, resolved, { enableIdle = false, policy = {}, idleKeepaliveMs } = {}) {
+export function makeClientCfg(account, resolved, { enableIdle = false, disableAutoIdle = false, policy = {}, idleKeepaliveMs } = {}) {
   if (!policy.allowInsecureTls && !account.imap_tls) {
     throw new Error('Plain-text IMAP is not allowed: admin must enable "Allow insecure TLS"');
   }
@@ -2122,6 +2129,8 @@ export function makeClientCfg(account, resolved, { enableIdle = false, policy = 
   // the only one to complain: it drops a non-IDLE session after ~295s, producing an endless
   // reconnect loop.) MUST stay below MIN_SYNC_INTERVAL_MS — see the makeClientCfg tests.
   if (enableIdle) cfg.autoIdleDelay = AUTO_IDLE_DELAY_MS;
+  // Left unset, imapflow still enters IDLE after its default 15s of quiet.
+  if (disableAutoIdle) cfg.disableAutoIdle = true;
   // OAuth2 XOAUTH2 for Gmail and Microsoft
   if ((account.oauth_provider === 'google' || account.oauth_provider === 'microsoft')
       && account.oauth_access_token) {
@@ -3445,9 +3454,10 @@ export class ImapManager {
   }
 
   // New-mail detection for statusPoll providers, over the persistent connection: no extra login.
-  // A STATUS of the selected mailbox makes imapflow emit 'exists' itself, which the listener above
-  // already hands off, so this hands off only what that did not: the INBOX was not selected, or
-  // UIDNEXT grew while the count did not (a delivery and an expunge between two polls).
+  // With INBOX selected it sends NOOP, and the EXISTS that brings goes through the listener above:
+  // STATUS of the selected mailbox may answer from the session's frozen view (RFC 3501 6.3.10;
+  // measured on Yahoo, see refreshSelectedMailbox). Otherwise it asks STATUS INBOX, and also counts
+  // UIDNEXT growth with an unchanged count (a delivery and an expunge between two polls).
   _startStatusPoll(account) {
     if (!providerProfile(account).statusPoll || this._pollOnlyAccounts.has(account.id)) return;
     this._stopStatusPoll(account.id);
@@ -3459,14 +3469,17 @@ export class ImapManager {
       state.timer = setTimeout(() => { poll().finally(schedule); }, ms);
     };
     const poll = async () => {
-      // The running sync owns the connection; a STATUS queued behind its FETCH proves nothing.
+      // The running sync owns the connection; a poll queued behind its FETCH proves nothing.
       if (state.stopped || this.syncingAccounts.has(account.id) || this.connectingAccounts.has(account.id)) return;
       const client = this.connections.get(account.id);
-      let emitted = false;
-      const onExists = () => { emitted = true; };
       try {
         if (!client || !client.usable) throw new Error('persistent connection lost');
-        client.on('exists', onExists);
+        if (client.mailbox?.path === 'INBOX') {
+          await raceTimeout(refreshSelectedMailbox(client), STATUS_POLL_TIMEOUT_MS, 'NOOP poll');
+          state.messages = client.mailbox?.path === 'INBOX' ? client.mailbox.exists ?? null : null;
+          state.uidNext = null;
+          return;
+        }
         const status = await raceTimeout(client.status('INBOX', { messages: true, uidNext: true }), STATUS_POLL_TIMEOUT_MS, 'STATUS poll');
         if (state.stopped) return;
         const messages = Number(status?.messages);
@@ -3474,7 +3487,7 @@ export class ImapManager {
         if (!Number.isSafeInteger(messages) || messages < 0) throw new Error('Incomplete STATUS response');
         const grew = state.messages !== null && (messages > state.messages
           || (Number.isSafeInteger(uidNext) && state.uidNext !== null && uidNext > state.uidNext));
-        if (grew && !emitted) this._onNewMail(account, 'STATUS', messages, state.messages);
+        if (grew) this._onNewMail(account, 'STATUS', messages, state.messages);
         state.messages = messages;
         if (Number.isSafeInteger(uidNext)) state.uidNext = uidNext;
       } catch (err) {
@@ -3487,8 +3500,6 @@ export class ImapManager {
         this._statusPollDegraded.add(account.id);
         console.warn(`STATUS poll for ${logAccount(account)} failed (${detail}); slowing it to every ${STATUS_POLL_DEGRADED_MS / 1000}s in case the provider is limiting us`);
         this.broadcast({ type: 'status_poll_degraded', accountId: account.id, intervalMs: STATUS_POLL_DEGRADED_MS, error: detail }, account.user_id);
-      } finally {
-        client?.off('exists', onExists);
       }
     };
     console.log(`STATUS poll armed for ${logAccount(account)}, every ${(this._statusPollDegraded.has(account.id) ? STATUS_POLL_DEGRADED_MS : STATUS_POLL_MS) / 1000}s`);
@@ -3607,9 +3618,7 @@ export class ImapManager {
       // purelymail on a cold start would otherwise hang forever, wedging retries while
       // connectingAccounts holds the lock), and recovers from a stalled IPv6 handshake by retrying
       // IPv4-only (#382).
-      client = await connectImapClient(account, resolved,
-        { enableIdle: providerProfile(account).usesIdle !== false, policy, idleKeepaliveMs: providerProfile(account).idleKeepaliveMs },
-        30000, 'IMAP connect');
+      client = await connectImapClient(account, resolved, persistentClientOpts(account, policy), 30000, 'IMAP connect');
       if (superseded()) {
         try { client.close(); } catch { /* already closed */ }
         console.log(`Connect of ${logAccount(account)} abandoned: disconnected meanwhile`);
@@ -4144,8 +4153,7 @@ export class ImapManager {
           })(), 20000, 'Reconnect setup');
           if (!setup) return; // account deleted/disabled mid-reconnect
           pendingClient = await connectImapClient(setup.freshAccount, setup.resolved,
-            { enableIdle: providerProfile(setup.freshAccount).usesIdle !== false, policy: setup.policy, idleKeepaliveMs: providerProfile(setup.freshAccount).idleKeepaliveMs },
-            30000, 'Reconnect');
+            persistentClientOpts(setup.freshAccount, setup.policy), 30000, 'Reconnect');
           activeClient = pendingClient;
           // Into the object this interval holds, so later ticks and the IDLE listeners below
           // share the reconnect's account data (see _refreshLiveAccount).

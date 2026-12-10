@@ -16,29 +16,35 @@ vi.mock('./spamPipeline.js', () => ({ classifyAndTagMessage: vi.fn() }));
 vi.mock('./mailAccess.js', () => ({ getAccountAddresses: vi.fn(async () => []) }));
 
 const POLL_MS = 4000;
-let ImapManager, parseStatusPollMs, STATUS_POLL_DEGRADED_MS, providerProfile, PROVIDERS;
+let ImapManager, parseStatusPollMs, STATUS_POLL_DEGRADED_MS, providerProfile, PROVIDERS, makeClientCfg, persistentClientOpts, AUTO_IDLE_DELAY_MS, RealImapFlow;
 
 beforeAll(async () => {
   vi.stubEnv('IMAP_STATUS_POLL_MS', String(POLL_MS));
-  ({ ImapManager, parseStatusPollMs, STATUS_POLL_DEGRADED_MS, providerProfile } = await import('./imapManager.js'));
+  ({ ImapManager, parseStatusPollMs, STATUS_POLL_DEGRADED_MS, providerProfile, makeClientCfg, persistentClientOpts, AUTO_IDLE_DELAY_MS } = await import('./imapManager.js'));
+  ({ ImapFlow: RealImapFlow } = await vi.importActual('imapflow'));
   ({ PROVIDERS } = await import('./providers.js'));
   vi.unstubAllEnvs();
 });
 
 let seq = 0;
-function setup(host, { inboxSelected = false } = {}) {
+function setup(host, { selected = null } = {}) {
   const account = { id: `acct-802-${++seq}`, user_id: 'u1', imap_host: host, email_address: 'me@example.test' };
   const server = { messages: 5, uidNext: 10, fail: null };
   const client = new EventEmitter();
   client.usable = true;
-  client.mailbox = inboxSelected ? { path: 'INBOX', exists: server.messages } : false;
-  client.status = vi.fn(async () => {
+  client.mailbox = selected ? { path: selected, exists: server.messages } : false;
+  // A selected mailbox learns of new mail from an untagged EXISTS, which a NOOP brings.
+  client.noop = vi.fn(async () => {
     if (server.fail) throw server.fail;
     if (client.mailbox?.path === 'INBOX' && client.mailbox.exists !== server.messages) {
       const prevCount = client.mailbox.exists;
       client.mailbox.exists = server.messages;
       client.emit('exists', { path: 'INBOX', count: server.messages, prevCount });
     }
+    return true;
+  });
+  client.status = vi.fn(async () => {
+    if (server.fail) throw server.fail;
     return { path: 'INBOX', messages: server.messages, uidNext: server.uidNext };
   });
   const mgr = new ImapManager({ clients: new Set() });
@@ -77,7 +83,36 @@ describe('statusPolled provider profile (#802)', () => {
   });
 });
 
-describe('STATUS INBOX polling on the persistent connection (#802)', () => {
+describe('auto-IDLE on the persistent connection', () => {
+  const resolved = { host: '127.0.0.1', servername: null };
+  const cfgFor = host => makeClientCfg({ imap_host: host, imap_port: 993, imap_tls: true, auth_user: 'me', auth_pass: 'enc' }, resolved, persistentClientOpts({ imap_host: host }, {}));
+  // autoidle() and idleStartTimer are imapflow internals: this runs the real library so an
+  // upgrade that renames them fails here instead of silently re-enabling IDLE.
+  const armsIdle = cfg => {
+    const client = new RealImapFlow(cfg);
+    client.state = client.states.SELECTED;
+    client.autoidle();
+    const armed = !!client.idleStartTimer;
+    clearTimeout(client.idleStartTimer);
+    return armed;
+  };
+
+  it('is off entirely for a statusPolled provider', () => {
+    const cfg = cfgFor('imap.qq.com');
+    expect(cfg.disableAutoIdle).toBe(true);
+    expect(cfg.autoIdleDelay).toBeUndefined();
+    expect(armsIdle(cfg)).toBe(false);
+  });
+
+  it('stays on for a provider that pushes over IDLE', () => {
+    const cfg = cfgFor('imap.gmail.com');
+    expect(cfg.disableAutoIdle).toBeUndefined();
+    expect(cfg.autoIdleDelay).toBe(AUTO_IDLE_DELAY_MS);
+    expect(armsIdle(cfg)).toBe(true);
+  });
+});
+
+describe('INBOX polling on the persistent connection (#802)', () => {
   it.each(['imap.gmail.com', 'imap.example.com', 'imap.mail.me.com'])('%s: a provider with reliable IDLE is never polled', async host => {
     const { mgr, account, client } = setup(host);
     mgr._startStatusPoll(account);
@@ -118,13 +153,45 @@ describe('STATUS INBOX polling on the persistent connection (#802)', () => {
     expect(mgr._syncTick).toHaveBeenCalledTimes(1);
   });
 
-  it('syncs once, not twice, when the INBOX is selected and imapflow raised EXISTS itself', async () => {
-    const { mgr, account, server } = setup('imap.qq.com', { inboxSelected: true });
+  it('with INBOX selected sends NOOP, never STATUS, and the EXISTS it brings starts one sync', async () => {
+    const { mgr, account, client, server } = setup('imap.qq.com', { selected: 'INBOX' });
     mgr._startStatusPoll(account);
     await vi.advanceTimersByTimeAsync(POLL_MS);
     server.messages = 6; server.uidNext = 11;
     await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(client.status).not.toHaveBeenCalled();
+    expect(client.noop).toHaveBeenCalledTimes(2);
     expect(mgr._syncTick).toHaveBeenCalledTimes(1);
+    expect(mgr.broadcast).toHaveBeenCalledWith({ type: 'exists_hint', accountId: account.id, delta: 1 }, account.user_id);
+  });
+
+  it('with another mailbox selected asks STATUS INBOX, not NOOP', async () => {
+    const { mgr, account, client, server } = setup('imap.qq.com', { selected: 'Sent' });
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    server.messages = 6;
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(client.noop).not.toHaveBeenCalled();
+    expect(client.status).toHaveBeenCalledTimes(2);
+    expect(mgr._syncTick).toHaveBeenCalledTimes(1);
+  });
+
+  it('catches mail that arrives between a NOOP poll and a STATUS poll', async () => {
+    const { mgr, account, client, server } = setup('imap.qq.com', { selected: 'INBOX' });
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    client.mailbox = { path: 'Sent', exists: 0 };
+    server.messages = 6;
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(mgr._syncTick).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed NOOP degrades like a failed STATUS', async () => {
+    const { mgr, account, server } = setup('imap.qq.com', { selected: 'INBOX' });
+    server.fail = new Error('Connection not available');
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(degradedAlerts(mgr)).toHaveLength(1);
   });
 
   it('a NO response slows polling to 30s and raises one status_poll_degraded event', async () => {

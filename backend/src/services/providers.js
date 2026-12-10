@@ -23,8 +23,9 @@
 // connectStaggerMs:     base gap between successive account connects at startup, to keep the
 //                       initial burst under a provider's per-IP connection rate limit.
 //                       Omitted → 200ms default. See connectStaggerFor(). (#218)
-// statusPoll:           poll STATUS INBOX on the persistent connection for new mail, every
-//                       IMAP_STATUS_POLL_MS. For providers whose IDLE push cannot be relied on.
+// statusPoll:           poll INBOX on the persistent connection for new mail every
+//                       IMAP_STATUS_POLL_MS: NOOP while INBOX is selected there, STATUS INBOX
+//                       otherwise. For providers whose IDLE push cannot be relied on.
 export const PROVIDERS = {
   google: {
     // Gmail folders are label memberships; matching Message-IDs are not proof of a move.
@@ -189,13 +190,13 @@ export const PROVIDERS = {
   // whichever session selected INBOX last, so every sync, backfill and probe session left the IDLE
   // session deaf while client.idling stayed true. NetEase does not advertise IDLE, and imapflow's
   // NOOP fallback still reports idling. Alibaba pushed EXISTS 25-27s after the mail was in the
-  // mailbox in five of five deliveries. With IDLE off, the persistent connection asks STATUS
-  // INBOX instead.
+  // mailbox in five of five deliveries. So the persistent connection never enters IDLE and polls
+  // INBOX instead (statusPoll), and with nothing pushing flags they are fetched every sync tick.
   statusPolled: {
     batchSize: 100, batchDelay: 1500, errorDelay: 15000, batchesPerConn: 15,
     connectStaggerMs: 500,
     fetchBody: false,
-    pushesFlags: true,
+    pushesFlags: false,
     snippetIndex: true,
     speculativeFetch: true,
     skipFolderPatterns: [],

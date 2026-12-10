@@ -53,7 +53,7 @@ const { createRoot } = await import('react-dom/client');
 const { default: TelegramSettings, telegramErrorText } = await import('./TelegramSettings.jsx');
 const host = document.getElementById('root');
 let root, config, calls;
-const TOKEN = '123456:AAbbCCddEEffGGhhIIjjKKllMMnnOOppQQ';
+const TOKEN = `1:${'test-token-'.repeat(3)}`;
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
 globalThis.fetch = async (url, init) => {
   const body = init.body && JSON.parse(init.body);

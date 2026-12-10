@@ -8,7 +8,7 @@ import { completeText } from './aiProvider.js';
 import { getUserAiAccess } from './aiAccess.js';
 import { clip, escapeHtml, extractVerificationCode, notifyTelegram, saveTelegram, getTelegram, sendTelegram, sendTelegramAlert, telegramMessage, TELEGRAM_TEXT_LIMIT } from './telegram.js';
 
-const TOKEN = '123456:AAbbCCddEEffGGhhIIjjKKllMMnnOOppQQ';
+const TOKEN = `1:${'test-token-'.repeat(3)}`;
 let row, bodies, fetchMock;
 const ok = (id = 1) => ({ ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: id } }) });
 const fail = (status, extra = {}) => ({ ok: false, status, json: async () => ({ ok: false, error_code: status, description: 'nope', ...extra }) });

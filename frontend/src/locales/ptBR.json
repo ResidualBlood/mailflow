@@ -2611,5 +2611,25 @@
   "downloads": {
     "saved": "Salvo em Downloads",
     "failed": "Falha no download"
+  },
+  "telegram": {
+    "title": "Notificações do Telegram",
+    "description": "Envia cada nova mensagem para um chat do Telegram pelo seu próprio bot: conta, remetente, assunto, um breve trecho, qualquer código de verificação e, quando resumos com IA estiverem disponíveis, um resumo de uma linha. Regras da caixa de entrada que silenciam uma mensagem também a silenciam aqui. O trecho e o resumo contêm o conteúdo da mensagem.",
+    "enable": "Ativar notificações do Telegram",
+    "token": "Token do bot",
+    "chatId": "ID do chat",
+    "chatIdHelp": "Crie um bot com o @BotFather, envie uma mensagem para ele e informe seu ID de chat numérico (ou @nomedocanal para um canal em que o bot possa publicar).",
+    "saved": "Configurações do Telegram salvas.",
+    "remove": "Excluir configuração do Telegram",
+    "removeConfirm": "Excluir esta configuração do Telegram? As notificações vão parar e o token do bot e o ID do chat salvos serão removidos.",
+    "removed": "Token do bot e ID do chat salvos removidos.",
+    "errors": {
+      "token": "Digite o token do bot exatamente como o @BotFather mostra.",
+      "chatId": "Digite um ID de chat numérico ou um @nomedocanal.",
+      "tokenRequired": "Digite um token de bot antes de ativar as notificações do Telegram.",
+      "chatIdRequired": "Digite um ID de chat antes de ativar as notificações do Telegram.",
+      "disabled": "As notificações do Telegram estão desativadas. Ative e salve primeiro.",
+      "delivery": "O Telegram não aceitou a mensagem: {{detail}}"
+    }
   }
 }

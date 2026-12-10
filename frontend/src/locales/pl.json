@@ -2634,5 +2634,25 @@
   "downloads": {
     "saved": "Zapisano w Pobranych",
     "failed": "Pobieranie nie powiodło się"
+  },
+  "telegram": {
+    "title": "Powiadomienia Telegram",
+    "description": "Wysyła każdą nową wiadomość na czat Telegram przez Twojego własnego bota: konto, nadawcę, temat, krótki fragment, ewentualny kod weryfikacyjny oraz, gdy podsumowania AI są dostępne, jednowierszowe podsumowanie. Reguły skrzynki odbiorczej, które wyciszają wiadomość, działają także tutaj. Fragment i podsumowanie zawierają treść wiadomości.",
+    "enable": "Włącz powiadomienia Telegram",
+    "token": "Token bota",
+    "chatId": "ID czatu",
+    "chatIdHelp": "Utwórz bota przez @BotFather, wyślij mu wiadomość, a następnie wpisz swój numeryczny ID czatu (lub @nazwakanalu dla kanału, w którym bot może publikować).",
+    "saved": "Ustawienia Telegram zapisane.",
+    "remove": "Usuń konfigurację Telegram",
+    "removeConfirm": "Usunąć tę konfigurację Telegram? Powiadomienia zostaną zatrzymane, a zapisany token bota i ID czatu zostaną usunięte.",
+    "removed": "Zapisany token bota i ID czatu usunięte.",
+    "errors": {
+      "token": "Wpisz token bota dokładnie tak, jak pokazuje go @BotFather.",
+      "chatId": "Wpisz numeryczny ID czatu lub @nazwakanalu.",
+      "tokenRequired": "Wpisz token bota przed włączeniem powiadomień Telegram.",
+      "chatIdRequired": "Wpisz ID czatu przed włączeniem powiadomień Telegram.",
+      "disabled": "Powiadomienia Telegram są wyłączone. Najpierw je włącz i zapisz.",
+      "delivery": "Telegram nie przyjął wiadomości: {{detail}}"
+    }
   }
 }

@@ -2611,5 +2611,25 @@
   "downloads": {
     "saved": "Saved to Downloads",
     "failed": "Download failed"
+  },
+  "telegram": {
+    "title": "Telegram notifications",
+    "description": "Send each new message to a Telegram chat through your own bot: account, sender, subject, a short excerpt, any verification code and, when AI summaries are available, a one-line summary. Inbox rules that silence a message also silence it here. The excerpt and the summary contain message content.",
+    "enable": "Enable Telegram notifications",
+    "token": "Bot token",
+    "chatId": "Chat ID",
+    "chatIdHelp": "Create a bot with @BotFather, send it a message, then enter your numeric chat ID (or @channelname for a channel the bot can post in).",
+    "saved": "Telegram settings saved.",
+    "remove": "Delete Telegram configuration",
+    "removeConfirm": "Delete this Telegram configuration? Notifications will stop, and the saved bot token and chat ID will be removed.",
+    "removed": "Saved bot token and chat ID removed.",
+    "errors": {
+      "token": "Enter the bot token exactly as @BotFather shows it.",
+      "chatId": "Enter a numeric chat ID or an @channelname.",
+      "tokenRequired": "Enter a bot token before enabling Telegram notifications.",
+      "chatIdRequired": "Enter a chat ID before enabling Telegram notifications.",
+      "disabled": "Telegram notifications are disabled. Enable and save them first.",
+      "delivery": "Telegram did not accept the message: {{detail}}"
+    }
   }
 }

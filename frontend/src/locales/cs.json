@@ -2634,5 +2634,25 @@
   "downloads": {
     "saved": "Uloženo do složky Stažené soubory",
     "failed": "Stahování se nezdařilo"
+  },
+  "telegram": {
+    "title": "Oznámení Telegram",
+    "description": "Posílá každou novou zprávu do chatu Telegram přes vašeho vlastního bota: účet, odesílatele, předmět, krátký úryvek, případný ověřovací kód a, jsou-li k dispozici AI souhrny, jednořádkový souhrn. Pravidla doručené pošty, která zprávu ztiší, platí i zde. Úryvek a souhrn obsahují obsah zprávy.",
+    "enable": "Zapnout oznámení Telegram",
+    "token": "Token bota",
+    "chatId": "ID chatu",
+    "chatIdHelp": "Vytvořte bota přes @BotFather, pošlete mu zprávu a pak zadejte své číselné ID chatu (nebo @nazevkanalu pro kanál, kam může bot přispívat).",
+    "saved": "Nastavení Telegramu uloženo.",
+    "remove": "Smazat konfiguraci Telegramu",
+    "removeConfirm": "Smazat tuto konfiguraci Telegramu? Oznámení se zastaví a uložený token bota a ID chatu budou odstraněny.",
+    "removed": "Uložený token bota a ID chatu odstraněny.",
+    "errors": {
+      "token": "Zadejte token bota přesně tak, jak ho zobrazuje @BotFather.",
+      "chatId": "Zadejte číselné ID chatu nebo @nazevkanalu.",
+      "tokenRequired": "Před zapnutím oznámení Telegram zadejte token bota.",
+      "chatIdRequired": "Před zapnutím oznámení Telegram zadejte ID chatu.",
+      "disabled": "Oznámení Telegram jsou vypnutá. Nejprve je zapněte a uložte.",
+      "delivery": "Telegram zprávu nepřijal: {{detail}}"
+    }
   }
 }

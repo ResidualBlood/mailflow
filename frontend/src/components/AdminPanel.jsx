@@ -54,6 +54,7 @@ import BackupSettings from './BackupSettings.jsx';
 import PasswordInput from './PasswordInput.jsx';
 import ApiTokensSection from './ApiTokensSection.jsx';
 import WebhookSettings, { AdminWebhookSettings } from './WebhookSettings.jsx';
+import TelegramSettings from './TelegramSettings.jsx';
 import ToggleRow from './SettingsToggleRow.jsx';
 
 // ─── Shared field component ───────────────────────────────────────────────────
@@ -5804,6 +5805,7 @@ function NotificationsTab() {
       {/* Push Notifications */}
       <PushNotificationsSection />
       <WebhookSettings />
+      <TelegramSettings />
     </div>
   );
 }

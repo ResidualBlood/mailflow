@@ -2,6 +2,7 @@ import { newMailPushPayload } from './inboxRules.js';
 import { inboxUnreadTotal } from './notificationReconcile.js';
 import { sendPushToUser } from './pushNotifications.js';
 import { notifyWebhook } from './webhooks.js';
+import { notifyTelegram } from './telegram.js';
 
 // Called only for alert-eligible INBOX arrivals. Delivery never blocks mail sync.
 export function notifyNewMail({ userId, accountName, alertMessages, alertCount }) {
@@ -9,6 +10,8 @@ export function notifyNewMail({ userId, accountName, alertMessages, alertCount }
   // Each channel starts independently; webhook failures must never delay Web Push.
   notifyWebhook({ userId, accountName, count: alertCount, latest })
     .catch(() => console.warn('Webhook notification unavailable'));
+  notifyTelegram({ userId, accountName, alertMessages, alertCount })
+    .catch(err => console.warn('Telegram notification error:', err.message));
   const basePayload = newMailPushPayload(alertMessages, alertCount);
   // Try to include the total unread count for the home screen badge.
   // If the query fails for any reason, send the push without it so

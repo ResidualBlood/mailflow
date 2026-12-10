@@ -2611,5 +2611,25 @@
   "downloads": {
     "saved": "已保存到“下载”",
     "failed": "下载失败"
+  },
+  "telegram": {
+    "title": "Telegram 通知",
+    "description": "通过你自己的机器人把每封新邮件发到 Telegram 聊天：账号、发件人、主题、正文摘录、识别到的验证码，以及可用 AI 摘要时的一句话摘要。被收件箱规则静音的邮件这里同样不发。摘录和摘要包含邮件内容。",
+    "enable": "启用 Telegram 通知",
+    "token": "机器人令牌",
+    "chatId": "聊天 ID",
+    "chatIdHelp": "用 @BotFather 创建机器人并给它发一条消息，然后填入数字聊天 ID（或机器人能发帖的频道 @频道名）。",
+    "saved": "Telegram 设置已保存。",
+    "remove": "删除 Telegram 配置",
+    "removeConfirm": "删除此 Telegram 配置？通知将停止，已保存的机器人令牌和聊天 ID 会被移除。",
+    "removed": "已移除保存的机器人令牌和聊天 ID。",
+    "errors": {
+      "token": "请按 @BotFather 显示的原样输入机器人令牌。",
+      "chatId": "请输入数字聊天 ID 或 @频道名。",
+      "tokenRequired": "启用 Telegram 通知前请先输入机器人令牌。",
+      "chatIdRequired": "启用 Telegram 通知前请先输入聊天 ID。",
+      "disabled": "Telegram 通知未启用，请先启用并保存。",
+      "delivery": "Telegram 未接受该消息：{{detail}}"
+    }
   }
 }

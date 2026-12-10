@@ -6,20 +6,20 @@ import ToggleRow from './SettingsToggleRow.jsx';
 import PasswordInput from './PasswordInput.jsx';
 
 // Match AdminPanel's form fields and Notifications section spacing.
-const fieldStyle = { width: '100%', padding: '9px 12px', boxSizing: 'border-box', background: 'var(--bg-tertiary)', color: 'var(--text-primary)', border: '1px solid var(--border)', borderRadius: 7, fontSize: 13, transition: 'border-color 0.15s' };
-const sectionStyle = { marginTop: 32, paddingTop: 24, borderTop: '1px solid var(--border-subtle)' };
-const helpStyle = { fontSize: 12, color: 'var(--text-tertiary)', lineHeight: 1.5 };
-function Field({ label, children }) {
+export const fieldStyle = { width: '100%', padding: '9px 12px', boxSizing: 'border-box', background: 'var(--bg-tertiary)', color: 'var(--text-primary)', border: '1px solid var(--border)', borderRadius: 7, fontSize: 13, transition: 'border-color 0.15s' };
+export const sectionStyle = { marginTop: 32, paddingTop: 24, borderTop: '1px solid var(--border-subtle)' };
+export const helpStyle = { fontSize: 12, color: 'var(--text-tertiary)', lineHeight: 1.5 };
+export function Field({ label, children }) {
   const id = useId();
   return <div style={{ marginBottom: 14 }}>
     <label htmlFor={id} style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)', marginBottom: 5 }}>{label}</label>
     {cloneElement(children, { id })}
   </div>;
 }
-function Check(props) {
+export function Check(props) {
   return <div style={{ marginBottom: 12 }}><ToggleRow {...props} /></div>;
 }
-function ActionButton({ primary = false, danger = false, disabled, children, ...props }) {
+export function ActionButton({ primary = false, danger = false, disabled, children, ...props }) {
   return <button type="button" disabled={disabled} {...props} style={{
     padding: '8px 16px', borderRadius: 7, fontSize: 13, fontWeight: 500,
     background: danger ? 'rgba(248,113,113,0.1)' : primary ? 'var(--accent)' : 'transparent', color: danger ? 'var(--red)' : primary ? 'white' : 'var(--text-secondary)',

@@ -2611,5 +2611,25 @@
   "downloads": {
     "saved": "Enregistré dans Téléchargements",
     "failed": "Échec du téléchargement"
+  },
+  "telegram": {
+    "title": "Notifications Telegram",
+    "description": "Envoie chaque nouveau message vers une conversation Telegram via votre propre bot : compte, expéditeur, objet, court extrait, code de vérification éventuel et, si les résumés IA sont disponibles, un résumé d’une ligne. Les règles de boîte de réception qui rendent un message silencieux s’appliquent aussi ici. L’extrait et le résumé contiennent le contenu du message.",
+    "enable": "Activer les notifications Telegram",
+    "token": "Jeton du bot",
+    "chatId": "ID de conversation",
+    "chatIdHelp": "Créez un bot avec @BotFather, envoyez-lui un message, puis saisissez votre ID de conversation numérique (ou @nomducanal pour un canal où le bot peut publier).",
+    "saved": "Paramètres Telegram enregistrés.",
+    "remove": "Supprimer la configuration Telegram",
+    "removeConfirm": "Supprimer cette configuration Telegram ? Les notifications s’arrêteront, et le jeton du bot et l’ID de conversation enregistrés seront supprimés.",
+    "removed": "Jeton du bot et ID de conversation enregistrés supprimés.",
+    "errors": {
+      "token": "Saisissez le jeton du bot exactement comme @BotFather l’affiche.",
+      "chatId": "Saisissez un ID de conversation numérique ou un @nomducanal.",
+      "tokenRequired": "Saisissez un jeton de bot avant d’activer les notifications Telegram.",
+      "chatIdRequired": "Saisissez un ID de conversation avant d’activer les notifications Telegram.",
+      "disabled": "Les notifications Telegram sont désactivées. Activez-les et enregistrez d’abord.",
+      "delivery": "Telegram n’a pas accepté le message : {{detail}}"
+    }
   }
 }

@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./webhooks.js', () => ({ notifyWebhook: vi.fn() }));
 vi.mock('./db.js', () => ({ query: vi.fn() }));
 vi.mock('./pushNotifications.js', () => ({ sendPushToUser: vi.fn() }));
+vi.mock('./telegram.js', () => ({ notifyTelegram: vi.fn() }));
 import { notifyWebhook } from './webhooks.js';
 import { query } from './db.js';
 import { sendPushToUser } from './pushNotifications.js';
+import { notifyTelegram } from './telegram.js';
+import { newMailAlerts } from './inboxRules.js';
 import { notifyNewMail } from './notifyNewMail.js';
 const settle = () => new Promise(resolve => setImmediate(resolve));
 beforeEach(() => {
@@ -12,6 +15,7 @@ beforeEach(() => {
   query.mockResolvedValue({ rows: [{ total: 7 }] });
   sendPushToUser.mockResolvedValue();
   notifyWebhook.mockResolvedValue({ sent: true });
+  notifyTelegram.mockResolvedValue({ sent: [] });
 });
 describe('new mail Web Push', () => {
   it('uses the last eligible message and the user-wide unread badge', async () => {
@@ -56,4 +60,27 @@ it('starts webhook delivery independently of badge lookup and contains its error
   expect(warn).toHaveBeenCalledWith('Webhook notification unavailable');
   expect(sendPushToUser).not.toHaveBeenCalled();
   warn.mockRestore();
+});
+
+describe('new mail Telegram', () => {
+  it('announces exactly the alert set: rule-muted mail left out, notify-rule mail kept', async () => {
+    const kept = { id: 'a', subject: 'Kept' };
+    const muted = { id: 'b', subject: 'Muted by a mark_read rule' };
+    const filed = { id: 'c', folder: 'Receipts', subject: 'Filed by a notify rule' };
+    const { alertMessages, alertCount } = newMailAlerts({ remaining: [kept, muted], mutedIds: new Set(['b']), notifyMessages: [filed] });
+    notifyNewMail({ userId: 'u', accountName: 'Work', alertMessages, alertCount });
+    await settle();
+    expect(notifyTelegram).toHaveBeenCalledWith({ userId: 'u', accountName: 'Work', alertMessages: [kept, filed], alertCount: 2 });
+    expect(sendPushToUser).toHaveBeenCalledWith('u', expect.objectContaining({ messages: [{ id: 'c', folder: 'Receipts' }] }));
+  });
+  it('contains Telegram errors without delaying the other channels', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    notifyTelegram.mockRejectedValue(new Error('database unavailable'));
+    notifyNewMail({ userId: 'u', accountName: 'Work', alertMessages: [{ id: 'm', subject: 'Hi' }], alertCount: 1 });
+    await settle();
+    expect(warn).toHaveBeenCalledWith('Telegram notification error:', 'database unavailable');
+    expect(notifyWebhook).toHaveBeenCalled();
+    expect(sendPushToUser).toHaveBeenCalled();
+    warn.mockRestore();
+  });
 });

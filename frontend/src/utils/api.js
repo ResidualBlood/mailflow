@@ -197,6 +197,12 @@ export const api = {
     getAdmin: () => request('GET', '/webhooks/admin'),
     saveAdmin: data => request('PUT', '/webhooks/admin', data),
   },
+  telegram: {
+    get: () => request('GET', '/telegram'),
+    save: data => request('PUT', '/telegram', data),
+    test: () => request('POST', '/telegram/test'),
+    remove: () => request('DELETE', '/telegram'),
+  },
   get: (path) => request('GET', path),
   post: (path, body, extraHeaders) => request('POST', path, body, extraHeaders),
   put: (path, body) => request('PUT', path, body),

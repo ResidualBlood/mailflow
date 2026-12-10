@@ -2611,5 +2611,25 @@
   "downloads": {
     "saved": "In Downloads gespeichert",
     "failed": "Download fehlgeschlagen"
+  },
+  "telegram": {
+    "title": "Telegram-Benachrichtigungen",
+    "description": "Sendet jede neue Nachricht über deinen eigenen Bot an einen Telegram-Chat: Konto, Absender, Betreff, einen kurzen Auszug, einen eventuellen Bestätigungscode und, wenn KI-Zusammenfassungen verfügbar sind, eine einzeilige Zusammenfassung. Posteingangsregeln, die eine Nachricht stummschalten, gelten auch hier. Auszug und Zusammenfassung enthalten Nachrichteninhalt.",
+    "enable": "Telegram-Benachrichtigungen aktivieren",
+    "token": "Bot-Token",
+    "chatId": "Chat-ID",
+    "chatIdHelp": "Erstelle mit @BotFather einen Bot, schreibe ihm eine Nachricht und gib dann deine numerische Chat-ID ein (oder @kanalname für einen Kanal, in dem der Bot posten darf).",
+    "saved": "Telegram-Einstellungen gespeichert.",
+    "remove": "Telegram-Konfiguration löschen",
+    "removeConfirm": "Diese Telegram-Konfiguration löschen? Benachrichtigungen werden beendet, und gespeicherter Bot-Token und Chat-ID werden entfernt.",
+    "removed": "Gespeicherter Bot-Token und Chat-ID entfernt.",
+    "errors": {
+      "token": "Gib den Bot-Token genau so ein, wie @BotFather ihn anzeigt.",
+      "chatId": "Gib eine numerische Chat-ID oder einen @kanalnamen ein.",
+      "tokenRequired": "Gib einen Bot-Token ein, bevor du Telegram-Benachrichtigungen aktivierst.",
+      "chatIdRequired": "Gib eine Chat-ID ein, bevor du Telegram-Benachrichtigungen aktivierst.",
+      "disabled": "Telegram-Benachrichtigungen sind deaktiviert. Aktiviere und speichere sie zuerst.",
+      "delivery": "Telegram hat die Nachricht nicht angenommen: {{detail}}"
+    }
   }
 }

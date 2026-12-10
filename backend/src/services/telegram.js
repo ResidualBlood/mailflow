@@ -3,6 +3,7 @@ import { encrypt, decrypt, isEncrypted } from './encryption.js';
 import { completeText } from './aiProvider.js';
 import { aiFeatureEnabled, getUserAiAccess } from './aiAccess.js';
 import { buildSummaryPrompt, sanitizeSummaryLine } from './summarize.js';
+import { aiLanguageInstruction } from './aiLanguage.js';
 import { webhookText } from './webhookText.js';
 import { storeFetchedBody } from './messageBodyStore.js';
 import { snippetFromBody } from './messageParser.js';
@@ -242,12 +243,15 @@ async function summariesAllowed(userId) {
   }
 }
 
-async function aiSummary(userId, { subject, from, content }) {
+async function aiSummary(userId, language, { subject, from, content }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error('AI summary timed out')), SUMMARY_TIMEOUT_MS);
   try {
     const response = await completeText(
-      [{ role: 'user', content: buildSummaryPrompt({ subject, from, content, maxLen: SUMMARY_MAX_LEN }) }],
+      [
+        { role: 'system', content: aiLanguageInstruction(language) },
+        { role: 'user', content: buildSummaryPrompt({ subject, from, content, maxLen: SUMMARY_MAX_LEN }) },
+      ],
       { maxTokens: SUMMARY_MAX_LEN, signal: controller.signal },
     );
     return sanitizeSummaryLine(response, SUMMARY_MAX_LEN);
@@ -272,7 +276,7 @@ export async function notifyTelegram({ userId, accountName, alertMessages, alert
   const senders = latest.map(m => m.fromName && m.fromEmail ? `${m.fromName} <${m.fromEmail}>` : m.fromName || m.fromEmail || '');
   const summaries = await Promise.all(latest.map((m, i) => {
     const content = contents[i].text || contents[i].snippet;
-    return summarize && content ? aiSummary(userId, { subject: m.subject, from: senders[i], content }) : null;
+    return summarize && content ? aiSummary(userId, target.row.language || 'en', { subject: m.subject, from: senders[i], content }) : null;
   }));
   const texts = [];
   if (alertCount > latest.length) {

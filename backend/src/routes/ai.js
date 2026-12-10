@@ -17,30 +17,12 @@ import {
   pollDeviceFlow,
   startDeviceFlow,
 } from '../services/openaiCodexAuth.js';
+import { aiLanguageInstruction } from '../services/aiLanguage.js';
+
+export { aiLanguageInstruction };
 
 const router = Router();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-const AI_LANGUAGE_NAMES = {
-  en: 'English',
-  ru: 'Russian',
-  de: 'German',
-  es: 'Spanish',
-  fr: 'French',
-  it: 'Italian',
-  zhCN: 'Simplified Chinese',
-  pl: 'Polish',
-  cs: 'Czech',
-  ptBR: 'Brazilian Portuguese',
-  ko: 'Korean',
-};
-
-export function aiLanguageInstruction(language) {
-  const name = Object.hasOwn(AI_LANGUAGE_NAMES, language)
-    ? AI_LANGUAGE_NAMES[language]
-    : 'the user interface language';
-  return `Always respond in ${name}, unless the user explicitly asks for another language. For email drafting and rewriting, preserve the original email language when it differs from ${name}.`;
-}
 
 function serviceError(res, error, fallback = 'Request failed') {
   let status = Number.isInteger(error?.status) && error.status >= 400 && error.status < 600

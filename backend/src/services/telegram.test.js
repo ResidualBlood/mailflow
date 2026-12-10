@@ -10,6 +10,7 @@ import { completeText } from './aiProvider.js';
 import { getUserAiAccess } from './aiAccess.js';
 import { getMailEngine } from '../plugins/mailEngine.js';
 import { storeFetchedBody } from './messageBodyStore.js';
+import { aiLanguageInstruction } from './aiLanguage.js';
 import { clip, escapeHtml, extractVerificationCode, notifyTelegram, saveTelegram, getTelegram, sendTelegram, sendTelegramAlert, telegramMessage, TELEGRAM_TEXT_LIMIT } from './telegram.js';
 
 const TOKEN = `1:${'test-token-'.repeat(3)}`;
@@ -17,6 +18,7 @@ let row, bodies, fetchMock, engine;
 const account = { id: 'acct-1', user_id: 'u1', imap_host: 'imap.qiye.aliyun.com' };
 const ok = (id = 1) => ({ ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: id } }) });
 const fail = (status, extra = {}) => ({ ok: false, status, json: async () => ({ ok: false, error_code: status, description: 'nope', ...extra }) });
+const promptOf = ([messages]) => messages.find(m => m.role === 'user').content;
 const sentTexts = () => fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body));
 
 beforeEach(() => {
@@ -99,14 +101,27 @@ describe('new mail delivery', () => {
     expect(body.text).toContain('<blockquote>Your verification code is 482913.');
     expect(body.text).toContain('<code>482913</code>');
     expect(body.text).toContain('<i>Alice asks for the Q3 numbers by Friday.</i>');
-    expect(completeText.mock.calls[0][0][0].content).toContain('Your verification code is 482913');
+    expect(promptOf(completeText.mock.calls[0])).toContain('Your verification code is 482913');
     expect(query).toHaveBeenCalledWith(expect.stringContaining('SET'), ['u1', 'rev-1', null]);
   });
   it('uses the stored body for the code and the summary when the sync already fetched it', async () => {
     bodies = [{ id: 'm1', body_text: 'Hello,\n\nPlease sign in with code 7Q4ZK9 below.' }];
     await send([{ ...mail, snippet: 'Hello,' }]);
     expect(sentTexts()[0].text).toContain('<code>7Q4ZK9</code>');
-    expect(completeText.mock.calls[0][0][0].content).toContain('7Q4ZK9');
+    expect(promptOf(completeText.mock.calls[0])).toContain('7Q4ZK9');
+  });
+  it('asks for the summary in the user\'s interface language', async () => {
+    row.language = 'zhCN';
+    await send();
+    const [messages] = completeText.mock.calls[0];
+    expect(messages[0]).toEqual({ role: 'system', content: aiLanguageInstruction('zhCN') });
+    expect(messages[0].content).toContain('Simplified Chinese');
+    expect(messages[1].role).toBe('user');
+  });
+  it('falls back to English for the summary when the user has no language set', async () => {
+    row.language = null;
+    await send();
+    expect(completeText.mock.calls[0][0][0]).toEqual({ role: 'system', content: aiLanguageInstruction('en') });
   });
   it('omits the summary and still sends when AI is not available to the user', async () => {
     getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
@@ -190,7 +205,7 @@ describe('bodies not fetched during sync', () => {
     expect(body.text).toMatch(/<blockquote>Hello, Your verification code is 604218 ?\.<\/blockquote>/);
     expect(body.text).toContain('<code>604218</code>');
     expect(body.text).toContain('🤖');
-    expect(completeText.mock.calls[0][0][0].content).toContain('604218');
+    expect(promptOf(completeText.mock.calls[0])).toContain('604218');
   });
   it('does not fetch when the stored row already has a body or the engine declines', async () => {
     engine.prefetchBodyVerdict.mockReturnValue('never');

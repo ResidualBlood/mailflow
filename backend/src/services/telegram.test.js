@@ -2,14 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./db.js', () => ({ query: vi.fn() }));
 vi.mock('./encryption.js', () => ({ isEncrypted: value => value?.startsWith('encrypted:'), encrypt: value => value ? `encrypted:${value}` : value, decrypt: value => value?.replace(/^encrypted:/, '') }));
 vi.mock('./aiProvider.js', () => ({ completeText: vi.fn() }));
+vi.mock('../plugins/mailEngine.js', () => ({ getMailEngine: vi.fn() }));
+vi.mock('./messageBodyStore.js', () => ({ storeFetchedBody: vi.fn() }));
 vi.mock('./aiAccess.js', () => ({ getUserAiAccess: vi.fn(), aiFeatureEnabled: (status, feature) => status?.features?.[feature] !== false }));
 import { query } from './db.js';
 import { completeText } from './aiProvider.js';
 import { getUserAiAccess } from './aiAccess.js';
+import { getMailEngine } from '../plugins/mailEngine.js';
+import { storeFetchedBody } from './messageBodyStore.js';
 import { clip, escapeHtml, extractVerificationCode, notifyTelegram, saveTelegram, getTelegram, sendTelegram, sendTelegramAlert, telegramMessage, TELEGRAM_TEXT_LIMIT } from './telegram.js';
 
 const TOKEN = `1:${'test-token-'.repeat(3)}`;
-let row, bodies, fetchMock;
+let row, bodies, fetchMock, engine;
+const account = { id: 'acct-1', user_id: 'u1', imap_host: 'imap.qiye.aliyun.com' };
 const ok = (id = 1) => ({ ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: id } }) });
 const fail = (status, extra = {}) => ({ ok: false, status, json: async () => ({ ok: false, error_code: status, description: 'nope', ...extra }) });
 const sentTexts = () => fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body));
@@ -18,7 +23,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   row = { enabled: true, bot_token: `encrypted:${TOKEN}`, chat_id: '42', revision: 'rev-1', failures: 0, language: 'en' };
   bodies = [];
-  query.mockImplementation(async sql => ({ rows: sql.includes('FROM messages') ? bodies : sql.startsWith('SELECT') ? (row ? [row] : []) : [] }));
+  query.mockImplementation(async sql => ({ rows: sql.includes('FROM messages') ? bodies : sql.includes('FROM email_accounts') ? [account] : sql.startsWith('SELECT') ? (row ? [row] : []) : [] }));
+  engine = { prefetchBodyVerdict: vi.fn().mockReturnValue('yes'), fetchMessageBody: vi.fn() };
+  getMailEngine.mockReturnValue(engine);
+  storeFetchedBody.mockResolvedValue({ stored: true });
   getUserAiAccess.mockResolvedValue({ status: { enabled: true, features: {} }, allowed: true });
   completeText.mockResolvedValue('Alice asks for the Q3 numbers by Friday.');
   fetchMock = vi.fn().mockResolvedValue(ok());
@@ -37,6 +45,16 @@ describe('verification codes', () => {
     expect(extractVerificationCode('您的验证码为：8391，5分钟内有效')).toBe('8391');
     expect(extractVerificationCode('【某银行】動態密碼 667788，請勿告訴他人')).toBe('667788');
     expect(extractVerificationCode('Your OTP: 90210')).toBe('90210');
+  });
+  it('ignores order numbers, amounts, years, dates and numbers next to verified', () => {
+    expect(extractVerificationCode('Your account was verified 482913 times')).toBeNull();
+    expect(extractVerificationCode('Verify your order 48291733 before Friday')).toBeNull();
+    expect(extractVerificationCode('One-time payment of 1299 received')).toBeNull();
+    expect(extractVerificationCode('Code of conduct updated in 2026')).toBeNull();
+    expect(extractVerificationCode('Your code expires on 2026-12-10')).toBeNull();
+    expect(extractVerificationCode('code: order #48291733, total $1299.00, ¥5,800')).toBeNull();
+    expect(extractVerificationCode('验证码已发送，订单号 20261210 金额 ¥3999')).toBeNull();
+    expect(extractVerificationCode('Order #48291733 · your verification code is 3851')).toBe('3851');
   });
   it('ignores mail without a code, plain words, promotions and short numbers', () => {
     expect(extractVerificationCode('Meeting moved to room 4012 tomorrow')).toBeNull();
@@ -155,6 +173,82 @@ describe('new mail delivery', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     fetchMock.mockResolvedValue(fail(401, { description: 'Unauthorized' }));
     await expect(sendTelegram(TOKEN, { chat_id: '42', text: 'x' })).rejects.toThrow('Telegram returned HTTP 401: Unauthorized');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+});
+
+describe('bodies not fetched during sync', () => {
+  const bare = { id: 'm1', accountId: 'acct-1', uid: 77, folder: 'INBOX', fromName: 'Aliyun', fromEmail: 'noreply@aliyun.example', subject: 'Sign-in notice', snippet: '' };
+  beforeEach(() => { bodies = [{ id: 'm1', account_id: 'acct-1', uid: 77, folder: 'INBOX', body_text: null, body_html: null, snippet: '' }]; });
+  it('fetches the body once through the engine, stores it, and sends excerpt, code and summary', async () => {
+    engine.fetchMessageBody.mockResolvedValue({ html: '<p>Hello,</p><p>Your verification code is <b>604218</b>.</p>', text: null, attachments: [] });
+    await send([bare]);
+    expect(engine.fetchMessageBody).toHaveBeenCalledWith(account, 77, 'INBOX', { background: true });
+    expect(storeFetchedBody).toHaveBeenCalledWith('m1', expect.objectContaining({ html: expect.stringContaining('604218') }));
+    const [body] = sentTexts();
+    expect(body.text).toMatch(/<blockquote>Hello, Your verification code is 604218 ?\.<\/blockquote>/);
+    expect(body.text).toContain('<code>604218</code>');
+    expect(body.text).toContain('🤖');
+    expect(completeText.mock.calls[0][0][0].content).toContain('604218');
+  });
+  it('does not fetch when the stored row already has a body or the engine declines', async () => {
+    engine.prefetchBodyVerdict.mockReturnValue('never');
+    await send([bare]);
+    expect(engine.fetchMessageBody).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    bodies[0].body_text = 'Already here';
+    engine.prefetchBodyVerdict.mockReturnValue('yes');
+    await send([bare]);
+    expect(engine.fetchMessageBody).not.toHaveBeenCalled();
+    expect(sentTexts()[1].text).toContain('<blockquote>Already here</blockquote>');
+  });
+  it('sends without excerpt and summary when the body fetch times out', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    engine.fetchMessageBody.mockReturnValue(new Promise(() => {}));
+    const result = send([bare]);
+    await vi.advanceTimersByTimeAsync(7999);
+    expect(fetchMock).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toEqual({ sent: [{ message_id: 1 }] });
+    const [body] = sentTexts();
+    expect(body.text).toContain('<b>Sign-in notice</b>');
+    expect(body.text).not.toContain('<blockquote>');
+    expect(body.text).not.toContain('🤖');
+    expect(completeText).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith('Telegram notification body fetch for message m1 failed:', 'timed out');
+    warn.mockRestore();
+  });
+  it('logs a failed body fetch and still sends', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    engine.fetchMessageBody.mockRejectedValue(new Error('Command failed'));
+    await send([bare]);
+    expect(warn).toHaveBeenCalledWith('Telegram notification body fetch for message m1 failed:', 'Command failed');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+  it('gives up on a hanging AI summary and still sends within the budget', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    engine.fetchMessageBody.mockResolvedValue({ html: null, text: 'Quarterly numbers attached.', attachments: [] });
+    completeText.mockImplementation((_messages, { signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('AI request aborted')))));
+    const result = send([bare]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await result).toEqual({ sent: [{ message_id: 1 }] });
+    expect(sentTexts()[0].text).toContain('<blockquote>Quarterly numbers attached.</blockquote>');
+    expect(sentTexts()[0].text).not.toContain('🤖');
+    expect(warn).toHaveBeenCalledWith('Telegram AI summary failed for user u1:', 'AI request aborted');
+    warn.mockRestore();
+  });
+  it('stops retrying once the 30 second delivery budget is spent', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    fetchMock.mockResolvedValue(fail(429, { parameters: { retry_after: 30 } }));
+    const result = sendTelegram(TOKEN, { chat_id: '42', text: 'x' });
+    const rejected = expect(result).rejects.toThrow('HTTP 429');
+    await vi.runAllTimersAsync();
+    await rejected;
     expect(fetchMock).toHaveBeenCalledTimes(1);
     warn.mockRestore();
   });

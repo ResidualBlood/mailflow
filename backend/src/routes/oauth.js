@@ -58,7 +58,7 @@ export class WrongAccountError extends Error {
 // Such a sign-in has to name the mailbox: the sign-in name may well be another account here.
 export class MailboxNeededError extends Error {
   constructor(signedInAs) {
-    super(`This Microsoft account's main address is ${signedInAs}. Enter the Outlook address you want to connect.`);
+    super(`This Microsoft account's main address is ${redactEmail(signedInAs)}. Enter the Outlook address you want to connect.`);
     this.signedInAs = signedInAs;
     this.publicMessage = this.message;
   }
@@ -201,6 +201,16 @@ router.get('/microsoft/callback', async (req, res) => {
   }
 });
 
+// Of this user's accounts whose address matches without case, the one a sign-in updates: the
+// only one, or the one spelled exactly as signed in. Several others are not guessed between.
+function accountForAddress(rows, email) {
+  if (rows.length <= 1) return rows[0];
+  const exact = rows.find(r => r.email_address === email);
+  if (exact) return exact;
+  const reason = `Several accounts already use ${redactEmail(email)}. Remove the extra ones under Accounts, then sign in again.`;
+  throw Object.assign(new Error(reason), { publicMessage: reason });
+}
+
 // The tenant id in tokens for personal Microsoft accounts.
 const MSA_TENANT_ID = '9188040d-6c67-4c5b-b112-36a304b66dad';
 
@@ -217,21 +227,25 @@ async function checkNamedMailbox(address, signInName, accessToken, expiry) {
   try {
     await checkImapLogin(probe);
   } catch (err) {
-    const detail = extractImapError(err);
-    // Outlook answers this only after accepting the login: IMAP is off for the mailbox, which
-    // the new account then explains with the steps to turn it on.
-    if (!classifyAccountError(probe, detail).code.startsWith('ms_imap_disabled')) {
-      console.error(`Microsoft sign-in as ${redactEmail(signInName)}: IMAP login as ${redactEmail(address)} refused: ${detail}`);
-      const reason = `Could not log in to ${address} with this Microsoft account: the address does not belong to it, or IMAP login with it failed.`;
-      throw Object.assign(new Error(reason, { cause: err }), { publicMessage: reason });
-    }
+    // Only the kind of failure is logged and returned: the server's text can quote the address.
+    const { code } = classifyAccountError(probe, extractImapError(err));
+    console.error(`Microsoft sign-in as ${redactEmail(signInName)}: IMAP login as ${redactEmail(address)} refused (${code})`);
+    // Outlook can send "User is authenticated but not connected" as its NO to AUTHENTICATE, so
+    // it proves nothing either; it does mean IMAP may be off, which the person can fix.
+    const reason = code.startsWith('ms_imap_disabled')
+      ? `Microsoft could not open ${redactEmail(address)} over IMAP: IMAP may be turned off for it. ${code === 'ms_imap_disabled_work'
+        ? 'Ask your IT administrator to turn it on, then sign in again.'
+        : 'Turn it on in Outlook.com under Settings > Mail > Forwarding and IMAP, then sign in again.'}`
+      : `Could not log in to ${redactEmail(address)} with this Microsoft account: the address does not belong to it, or IMAP login with it failed.`;
+    throw Object.assign(new Error(reason, { cause: err }), { publicMessage: reason });
   }
   console.log(`Microsoft sign-in as ${redactEmail(signInName)}: IMAP login as ${redactEmail(address)} accepted`);
 }
 
-// Shared: validate tokens, upsert account, connect IMAP. mailbox: the mailbox address the
-// person named, when it is not the address they sign in with.
-async function processMicrosoftTokens(userId, tokens, { tenantId, clientId, publicClient = false, repairAccountId = null, mailbox = null }) {
+// Shared: validate tokens, upsert account, connect IMAP. device: a device-code sign-in, which
+// can name the mailbox to connect (mailbox) and is asked for one when it needs it. A sign-in on
+// Microsoft's page (redirect) has nowhere to name one and keeps the address it signed in as.
+async function processMicrosoftTokens(userId, tokens, { tenantId, clientId, publicClient = false, repairAccountId = null, device = false, mailbox = null }) {
   const { access_token, refresh_token, expires_in, id_token } = tokens;
   const expiresInSecs = Number.isFinite(expires_in) && expires_in > 0 ? expires_in : 3600;
   const expiry = new Date(Date.now() + expiresInSecs * 1000);
@@ -279,10 +293,11 @@ async function processMicrosoftTokens(userId, tokens, { tenantId, clientId, publ
   // instead. The address named here is the account's, once Outlook accepts a login to it.
   // Without one, a personal account signed in under an address outside Microsoft has to name
   // its Outlook mailbox; a repair names the address the account was connected with.
+  // Any named mailbox is logged in to first, the sign-in name itself included.
   const signInName = email;
-  let named = mailbox && mailbox.toLowerCase() !== email.toLowerCase() ? mailbox : null;
+  let named = mailbox || null;
   const personal = tokenTenant === MSA_TENANT_ID || tenantId === 'consumers';
-  if (!mailbox && personal && !isPersonalMicrosoftAccount({ email_address: email })) {
+  if (device && !mailbox && personal && !isPersonalMicrosoftAccount({ email_address: email })) {
     if (!repairAccountId) throw new MailboxNeededError(email);
     const repairing = await findOwnedAccount(userId, repairAccountId, { columns: 'email_address' });
     if (repairing && repairing.email_address.trim().toLowerCase() !== email.toLowerCase()) named = repairing.email_address;
@@ -296,17 +311,20 @@ async function processMicrosoftTokens(userId, tokens, { tenantId, clientId, publ
   // advisory lock. Two OAuth callbacks racing for the same mailbox would otherwise
   // both miss the SELECT and each INSERT, producing duplicate account rows. The
   // second waiter blocks until the first commits, then sees the row and updates it.
+  // The lock and the lookup take the address without case, the same way: providers do not
+  // preserve it, so Alias@Outlook.com is the account alias@outlook.com already is.
+  const addressKey = email.trim().toLowerCase();
   const account = await withTransaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',
-      [`oauth-account:${userId}:${email.toLowerCase()}`]);
+      [`oauth-account:${userId}:${addressKey}`]);
 
     // A repair updates the account it was started for, and only when the person signed in as
     // that account's address (compared without case: providers do not preserve it).
     const existing = repairAccountId
       ? await findOwnedAccount(userId, repairAccountId, { columns: 'id, imap_host, oauth_provider, email_address', client })
-      : (await client.query(
-        'SELECT id, imap_host, oauth_provider FROM email_accounts WHERE user_id = $1 AND email_address = $2',
-        [userId, email])).rows[0];
+      : accountForAddress((await client.query(
+        'SELECT id, imap_host, oauth_provider, email_address FROM email_accounts WHERE user_id = $1 AND lower(email_address) = $2',
+        [userId, addressKey])).rows, email);
     if (repairAccountId) {
       if (!existing) throw Object.assign(new Error('Account not found'), { publicMessage: 'Account not found' });
       if (existing.email_address.trim().toLowerCase() !== email.trim().toLowerCase()) {
@@ -417,6 +435,11 @@ router.post('/microsoft/device', async (req, res) => {
   if (!req.session?.userId) return res.status(401).json({ error: 'Not authenticated' });
   // { accountId } signs in again to repair that account; without it a sign-in adds or updates
   // the account for whichever address the person signs in as, or for { mailbox } when named.
+  // Control characters would reach the XOAUTH2 string, whose fields they delimit.
+  // eslint-disable-next-line no-control-regex
+  if (typeof req.body?.mailbox === 'string' && /[\x00-\x1f\x7f]/.test(req.body.mailbox)) {
+    return res.status(400).json({ error: 'Mailbox address: contains control characters' });
+  }
   let mailbox;
   try { [mailbox = null] = normalizeAddressList(req.body?.mailbox == null ? null : [req.body.mailbox], 'Mailbox address', { max: 1 }); }
   catch (err) { return res.status(err.status || 400).json({ error: err.message }); }
@@ -523,7 +546,7 @@ router.get('/microsoft/device/poll', async (req, res) => {
     // omit the secret too, or Microsoft rejects it with AADSTS90023 (#216).
     const signedIn = await processMicrosoftTokens(req.session.userId, tokens, {
       tenantId: flow.tenantId, clientId: flow.clientId, publicClient: true, repairAccountId: flow.repairAccountId,
-      mailbox: flow.mailbox,
+      device: true, mailbox: flow.mailbox,
     });
     const checking = { phase: 'checking', accountId: signedIn.accountId, email: signedIn.email, report: connectReportFor(signedIn) };
     if (deviceFlows.get(req.session.userId) === flow) deviceFlows.set(req.session.userId, checking);

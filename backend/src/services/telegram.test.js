@@ -804,19 +804,47 @@ describe('verification code destination', () => {
   const codes = (fields = {}) => destination({ id: CODES, name: 'Codes', is_default: false, receives_codes: true, chat_id: GROUP, message_thread_id: '9', revision: 'rev-codes', ...fields });
   const newsletter = { ...mail, id: 'm3', subject: 'Weekly digest', snippet: 'Nothing to verify here.' };
 
-  it('also sends mail with a code there at once, with no AI', async () => {
+  it('sends mail with a code that no rule routes once to the code topic and not to the default', async () => {
+    dests = [destination({ chat_id: GROUP }), codes()];
+    await send([mail]);
+    expect(messagesSent()).toHaveLength(1);
+    expect(messagesSent()[0]).toMatchObject({ chat_id: GROUP, message_thread_id: 9 });
+  });
+  it('gives that code message everything the default one had: source, sender, subject, excerpt, code, then the summary', async () => {
     dests = [destination({ chat_id: GROUP }), codes()];
     const ai = pending();
     completeText.mockReturnValue(ai.promise);
     const result = send([mail]);
-    await vi.waitFor(() => expect(messagesSent().map(b => b.message_thread_id ?? null).sort()).toEqual([9, null]));
-    const codeBody = messagesSent().find(b => b.message_thread_id === 9);
+    await vi.waitFor(() => expect(messagesSent()).toHaveLength(1));
+    const [codeBody] = messagesSent();
+    expect(codeBody.message_thread_id).toBe(9);
+    expect(codeBody.text).toContain('<b>Work &lt;me@work.example&gt;</b>');
+    expect(codeBody.text).toContain('Alice &lt;alice@example.com&gt;');
+    expect(codeBody.text).toContain('<b>Your login</b>');
     expect(codeBody.text).toContain('<code>482913</code>');
+    expect(codeBody.text).toContain('<blockquote>Your verification code is 482913.');
     ai.release('Your login code.');
     await result;
     expect(edits()).toHaveLength(1);
-    expect(edits()[0].chat_id).toBe(GROUP);
+    expect(edits()[0]).toMatchObject({ chat_id: GROUP, message_id: 1 });
+    expect(edits()[0].text).toContain('<i>Your login code.</i>');
+    expect(edits()[0].text).toContain('<blockquote>Your verification code is 482913.');
     expect(completeText).toHaveBeenCalledTimes(1);
+  });
+  it('sends mail with a code that a rule routes both to the rule\'s topic and to the code topic', async () => {
+    dests = [destination({ chat_id: GROUP }), codes(), destination({ id: VIP, name: 'Work', is_default: false, chat_id: GROUP, message_thread_id: '5' })];
+    await send([mail], [[{ destinationId: VIP, label: 'Work' }]]);
+    const topics = messagesSent().map(b => b.message_thread_id ?? null).sort();
+    expect(topics).toEqual([5, 9]);
+    expect(messagesSent().every(b => b.text.includes('<code>482913</code>'))).toBe(true);
+  });
+  it('sends mail with a code to the default as before while there is no code destination', async () => {
+    dests = [destination({ chat_id: GROUP })];
+    await send([mail]);
+    expect(messagesSent()).toHaveLength(1);
+    expect(messagesSent()[0]).toMatchObject({ chat_id: GROUP });
+    expect(messagesSent()[0]).not.toHaveProperty('message_thread_id');
+    expect(messagesSent()[0].text).toContain('<code>482913</code>');
   });
   it('does not call AI for the code destination\'s copy', async () => {
     dests = [codes()];
@@ -1029,7 +1057,7 @@ describe('junk destination', () => {
 
     it('keeps the ordinary notification while no junk destination is chosen', async () => {
       dests = [destination(), codes()];
-      await inbox([codeMail], { j2: Promise.resolve('spam') });
+      await inbox([codeMail, { ...spam, folder: 'INBOX' }], { j2: Promise.resolve('spam'), j1: Promise.resolve('spam') });
       expect(sentTo(TOKEN).map(b => b.chat_id).sort()).toEqual(['-100999', '42']);
     });
 

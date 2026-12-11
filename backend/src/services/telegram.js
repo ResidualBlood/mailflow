@@ -583,6 +583,10 @@ const aiMode = route => (route.ai === 'on' || route.ai === 'off' ? route.ai : 'g
 // the default destination; mail no rule routed goes to the default. A destination a rule names that
 // no longer exists is skipped, never replaced by the default. Where two rules send a message
 // to the same chat and topic, the first rule's settings apply.
+//
+// Mail that would go only to the default, while a code destination elsewhere is in use, is held
+// for the code destination when it turns out to have a code (codeOnly): it then goes there alone,
+// with the default's settings, instead of to both.
 function plan(userId, destinations, alertMessages, routes) {
   const targets = new Map();
   const target = row => {
@@ -601,8 +605,14 @@ function plan(userId, destinations, alertMessages, routes) {
   const fallback = destinations.find(d => d.is_default);
   const plans = new Map();
   const chats = alertMessages.map(() => new Set());
+  const codeRow = destinations.find(d => d.receives_codes);
+  const codeTarget = codeRow ? target(codeRow) : null;
+  const fallbackTarget = fallback && target(fallback);
+  const codeOnly = !!(codeTarget && fallbackTarget && chatKey(fallback) !== chatKey(codeRow));
   alertMessages.forEach((message, index) => {
-    for (const route of routes[index]?.length ? routes[index] : [{}]) {
+    const list = routes[index]?.length ? routes[index] : [{}];
+    const viaCode = codeOnly && !list.some(route => route.destinationId);
+    for (const route of list) {
       const row = route.destinationId ? byId.get(String(route.destinationId).toLowerCase()) : fallback;
       if (route.destinationId && !row) {
         console.warn(`Telegram destination ${route.destinationId} named by a notify rule no longer exists; skipping it`);
@@ -612,11 +622,10 @@ function plan(userId, destinations, alertMessages, routes) {
       if (!ok || chats[index].has(chatKey(row))) continue;
       chats[index].add(chatKey(row));
       if (!plans.has(row.id)) plans.set(row.id, { target: ok, items: [] });
-      plans.get(row.id).items.push({ index, route });
+      plans.get(row.id).items.push({ index, route, ...(viaCode ? { codeOnly: true } : {}) });
     }
   });
-  const codeRow = destinations.find(d => d.receives_codes);
-  return { plans, chats, codeTarget: codeRow ? target(codeRow) : null };
+  return { plans, chats, codeTarget };
 }
 
 const ROLES = { junk: 'receives_junk', code: 'receives_codes' };
@@ -837,8 +846,8 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
     const limit = target.row.batch_limit;
     const latest = items.slice(-limit);
     const older = items.slice(0, Math.max(0, items.length - limit));
-    const sends = latest.map(item => deliverOne(target, item));
-    sends.push(...older.map(async item => ((await contentOf(item.index)).code ? deliverOne(target, item) : null)));
+    const sends = latest.map(async item => (item.codeOnly && (await contentOf(item.index)).code ? null : deliverOne(target, item)));
+    sends.push(...older.map(async item => ((await contentOf(item.index)).code && !item.codeOnly ? deliverOne(target, item) : null)));
     sends.push((async () => {
       const contents = await Promise.all(items.map(item => contentOf(item.index)));
       if (!older.some(item => !contents[items.indexOf(item)].code)) return null;
@@ -851,14 +860,20 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
     return (await Promise.all(sends)).filter(Boolean);
   };
 
+  // A copy of mail that also goes elsewhere carries no AI; mail held from the default carries the
+  // default's label and AI, so nothing is lost by not sending it there.
+  const heldFromDefault = new Map();
+  for (const { items } of plans.values()) for (const item of items) if (item.codeOnly) heldFromDefault.set(item.index, item);
   const codeDeliveries = codeTarget ? alertMessages.map(async (_, index) => {
     if (chats[index].has(chatKey(codeTarget.row)) || !(await contentOf(index)).code) return null;
-    if (!junkOn) return deliverOne(codeTarget, { index, route: { ai: 'off' } }, { aiFollowUp: false });
+    const item = heldFromDefault.get(index) || { index, route: { ai: 'off' } };
+    const options = { aiFollowUp: heldFromDefault.has(index) };
+    if (!junkOn) return deliverOne(codeTarget, item, options);
     const claim = claimAnnouncement('code', userId, alertMessages[index]);
     if (!claim) return null;
     let result = null;
     try {
-      result = await deliverOne(codeTarget, { index, route: { ai: 'off' } }, { aiFollowUp: false });
+      result = await deliverOne(codeTarget, item, options);
       return result;
     } finally {
       claim(!!result?.sent.length);

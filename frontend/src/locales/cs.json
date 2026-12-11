@@ -2699,6 +2699,9 @@
     "codeDestination": "Cíl pro ověřovací kódy",
     "codeDestinationNone": "Žádný",
     "codeDestinationHelp": "Pošta s ověřovacím kódem se posílá i sem. Pošta, která už jde do stejného chatu a tématu, se pošle jen jednou.",
+    "junkDestination": "Cíl pro nevyžádanou poštu",
+    "junkDestinationNone": "Žádný",
+    "junkDestinationHelp": "Nová pošta ve složce nevyžádané pošty na serveru a pošta, kterou MailFlow označí jako spam, se posílá sem s odesílatelem, předmětem a krátkým úryvkem. Ověřovací kód z ní jde také do cíle pro kódy. Pravidla doručené pošty se na nevyžádanou poštu nevztahují.",
     "botSource": "Bot v Telegramu",
     "botSourceReuse": "Použít bota z „{{name}}“",
     "botSourceNew": "Zadat nový token bota"

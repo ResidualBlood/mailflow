@@ -2676,6 +2676,9 @@
     "codeDestination": "Destination des codes de vérification",
     "codeDestinationNone": "Aucune",
     "codeDestinationHelp": "Les messages contenant un code de vérification sont aussi envoyés ici. Un message qui va déjà à la même discussion et au même sujet n’est envoyé qu’une fois.",
+    "junkDestination": "Destination des indésirables",
+    "junkDestinationNone": "Aucune",
+    "junkDestinationHelp": "Le nouveau courrier du dossier Indésirables du serveur, et celui que MailFlow classe comme spam, est envoyé ici avec l’expéditeur, l’objet et un court extrait. Un code de vérification qu’il contient part aussi vers la destination des codes. Les règles de la boîte de réception ne s’appliquent pas aux indésirables.",
     "botSource": "Bot Telegram",
     "botSourceReuse": "Utiliser le bot de « {{name}} »",
     "botSourceNew": "Saisir un nouveau jeton de bot"

@@ -2676,6 +2676,9 @@
     "codeDestination": "인증 코드 대상",
     "codeDestinationNone": "없음",
     "codeDestinationHelp": "인증 코드가 있는 메일을 여기에도 보냅니다. 이미 같은 채팅과 주제로 가는 메일은 한 번만 보냅니다.",
+    "junkDestination": "스팸 대상",
+    "junkDestinationNone": "없음",
+    "junkDestinationHelp": "서버 스팸함에 새로 들어온 메일과 MailFlow가 스팸으로 판단한 메일을 보낸 사람, 제목, 짧은 발췌와 함께 여기로 보냅니다. 그 안의 인증 코드는 인증 코드 대상으로도 보냅니다. 받은편지함 규칙은 스팸함의 메일에 적용되지 않습니다.",
     "botSource": "봇",
     "botSourceReuse": "‘{{name}}’의 봇 사용",
     "botSourceNew": "새 봇 토큰 입력"

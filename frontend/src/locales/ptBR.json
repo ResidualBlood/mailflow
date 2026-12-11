@@ -2676,6 +2676,9 @@
     "codeDestination": "Destino dos códigos de verificação",
     "codeDestinationNone": "Nenhum destino",
     "codeDestinationHelp": "E-mails com um código de verificação também são enviados para cá. Um e-mail que já vai para o mesmo chat e tópico é enviado uma única vez.",
+    "junkDestination": "Destino do lixo eletrônico",
+    "junkDestinationNone": "Nenhum",
+    "junkDestinationHelp": "E-mails novos na pasta de lixo eletrônico do servidor, e os que o MailFlow marca como spam, são enviados para cá com remetente, assunto e um trecho curto. Um código de verificação neles também vai para o destino de códigos. As regras da caixa de entrada não se aplicam ao lixo eletrônico.",
     "botSource": "Bot do Telegram",
     "botSourceReuse": "Usar o bot de “{{name}}”",
     "botSourceNew": "Digitar um novo token de bot"

@@ -2676,6 +2676,9 @@
     "codeDestination": "验证码目的地",
     "codeDestinationNone": "不单独推送",
     "codeDestinationHelp": "提取到验证码的邮件会额外推到这里；原本就发到同一群和话题的邮件只推一次。",
+    "junkDestination": "广告/垃圾目的地",
+    "junkDestinationNone": "不推送",
+    "junkDestinationHelp": "服务器垃圾箱里新到的信、以及 MailFlow 判为垃圾的信，会带发件人、主题和短摘录推到这里；其中的验证码另推到验证码目的地。收件箱规则对垃圾箱里的信不生效。",
     "botSource": "机器人",
     "botSourceReuse": "使用「{{name}}」的机器人",
     "botSourceNew": "填写新的机器人令牌"

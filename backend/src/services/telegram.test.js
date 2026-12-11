@@ -12,7 +12,7 @@ import { getMailEngine } from '../plugins/mailEngine.js';
 import { storeFetchedBody } from './messageBodyStore.js';
 import { aiLanguageInstruction } from './aiLanguage.js';
 import {
-  clearTelegramQueues, clip, cleanAiText, createDestination, deleteDestination, escapeHtml, extractVerificationCode, getTelegram, notifyTelegram,
+  clearTelegramAnnouncements, clearTelegramQueues, clip, cleanAiText, createDestination, deleteDestination, escapeHtml, extractVerificationCode, getTelegram, notifyTelegram, notifyTelegramJunk,
   PART_GAP_MS, redactTokens, sendTelegram, sendTelegramAlert, splitTelegramHtml, telegramMessage, telegramParts, TELEGRAM_TEXT_LIMIT, updateDestination,
 } from './telegram.js';
 
@@ -29,7 +29,7 @@ const promptOf = ([messages]) => messages.find(m => m.role === 'user').content;
 const sentTexts = () => fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body));
 const sentTo = token => fetchMock.mock.calls.filter(([url]) => url === `https://api.telegram.org/bot${token}/sendMessage`).map(([, init]) => JSON.parse(init.body));
 const destination = (fields = {}) => ({
-  id: DEFAULT_ID, user_id: 'u1', name: 'Telegram', is_default: true, receives_codes: false, enabled: true, bot_token: `encrypted:${TOKEN}`, chat_id: '42', message_thread_id: null,
+  id: DEFAULT_ID, user_id: 'u1', name: 'Telegram', is_default: true, receives_codes: false, receives_junk: false, enabled: true, bot_token: `encrypted:${TOKEN}`, chat_id: '42', message_thread_id: null,
   excerpt_length: 1500, split_long: true, batch_limit: 5, revision: 'rev-1', failures: 0, last_error: null, ...fields,
 });
 
@@ -59,7 +59,7 @@ beforeEach(() => {
   fetchMock = vi.fn().mockResolvedValue(ok());
   vi.stubGlobal('fetch', fetchMock);
 });
-afterEach(() => { logs.restore(); clearTelegramQueues(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => { logs.restore(); clearTelegramQueues(); clearTelegramAnnouncements(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 const mail = { id: 'm1', fromName: 'Alice', fromEmail: 'alice@example.com', subject: 'Your login', snippet: 'Your verification code is 482913. It expires in 10 minutes.' };
 const send = (alertMessages = [mail], routes = []) => notifyTelegram({ userId: 'u1', accountName: 'Work <me@work.example>', alertMessages, routes });
@@ -872,6 +872,93 @@ describe('verification code destination', () => {
   });
 });
 
+describe('junk destination', () => {
+  const JUNK = '00000000-0000-4000-8000-0000000000d1';
+  const CODES = '00000000-0000-4000-8000-0000000000c1';
+  const JUNK_TOKEN = `3:${'junk-token-'.repeat(3)}`;
+  const junk = (fields = {}) => destination({ id: JUNK, name: 'Junk', is_default: false, receives_junk: true, bot_token: `encrypted:${JUNK_TOKEN}`, chat_id: '-100555', excerpt_length: 1500, revision: 'rev-junk', ...fields });
+  const codes = (fields = {}) => destination({ id: CODES, name: 'Codes', is_default: false, receives_codes: true, chat_id: '-100999', revision: 'rev-codes', ...fields });
+  const spam = { id: 'j1', accountId: 'acct-1', messageId: '<offer-1@spam.example>', fromName: 'Deals', fromEmail: 'deals@spam.example', subject: 'You won', snippet: `Claim your prize now. ${'Lorem ipsum dolor sit amet. '.repeat(40)}` };
+  const codeMail = { id: 'j2', accountId: 'acct-1', messageId: '<code-1@new.example>', fromName: 'New Service', fromEmail: 'no-reply@new.example', subject: 'Sign in', snippet: 'Your verification code is 731904.' };
+  const junkMail = (messages, source = 'folder') => notifyTelegramJunk({ userId: 'u1', accountName: 'Gmail', source, messages });
+  const junkSends = () => sentTo(JUNK_TOKEN);
+  beforeEach(() => { prefs = { language: 'zhCN', ai_actions: null }; });
+
+  it('sends new mail in Junk to the junk destination, headed by its source, with a short excerpt and no AI', async () => {
+    dests = [destination(), junk()];
+    await junkMail([spam]);
+    expect(messagesSent()).toHaveLength(1);
+    const [body] = junkSends();
+    expect(body.chat_id).toBe('-100555');
+    expect(body.text.split('\n')[0]).toBe('🏷 <b>Gmail 垃圾箱</b>');
+    expect(body.text).toContain('Deals &lt;deals@spam.example&gt;');
+    expect(body.text).toContain('<b>You won</b>');
+    expect(body.text).toContain('Claim your prize now.');
+    expect(body.text.length).toBeLessThan(600);
+    expect(completeText).not.toHaveBeenCalled();
+    expect(getUserAiAccess).not.toHaveBeenCalled();
+  });
+
+  it('heads mail MailFlow judged spam as such', async () => {
+    dests = [destination(), junk()];
+    await junkMail([spam], 'verdict');
+    expect(junkSends()[0].text.split('\n')[0]).toBe('🏷 <b>MailFlow 判为垃圾</b>');
+  });
+
+  it('sends nothing, not even a code, while no junk destination is chosen', async () => {
+    dests = [destination(), codes()];
+    expect(await junkMail([spam, codeMail])).toEqual({ skipped: 'disabled' });
+    dests = [destination(), codes(), junk({ enabled: false })];
+    await junkMail([codeMail]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('also sends a code from Junk to the code destination, marked as from Junk, ahead of the queue', async () => {
+    dests = [destination(), codes(), junk()];
+    await junkMail([codeMail]);
+    const codeBody = sentTo(TOKEN).find(b => b.chat_id === '-100999');
+    expect(codeBody.text.split('\n')[0]).toBe('🏷 <b>来自垃圾箱</b>');
+    expect(codeBody.text).toContain('<code>731904</code>');
+    expect(junkSends()[0].text).toContain('<code>731904</code>');
+    expect(messagesSent()).toHaveLength(2);
+  });
+
+  it('sends mail once when it was judged spam and then moved into Junk', async () => {
+    dests = [destination(), codes(), junk()];
+    await junkMail([codeMail], 'verdict');
+    await junkMail([{ ...codeMail, id: 'j2-moved', messageId: '<CODE-1@new.example>' }], 'folder');
+    expect(junkSends()).toHaveLength(1);
+    expect(sentTo(TOKEN).filter(b => b.chat_id === '-100999')).toHaveLength(1);
+    await junkMail([{ ...codeMail, accountId: 'acct-2' }], 'folder');
+    expect(junkSends()).toHaveLength(2);
+  });
+
+  it('does not send a code to the code destination twice when the Inbox notification already did', async () => {
+    dests = [destination(), codes(), junk()];
+    await send([codeMail]);
+    expect(sentTo(TOKEN).filter(b => b.chat_id === '-100999')).toHaveLength(1);
+    await junkMail([codeMail], 'verdict');
+    expect(junkSends()).toHaveLength(1);
+    expect(sentTo(TOKEN).filter(b => b.chat_id === '-100999')).toHaveLength(1);
+  });
+
+  it('sends once when the junk destination is also the code destination', async () => {
+    dests = [destination(), junk({ receives_codes: true })];
+    await junkMail([codeMail]);
+    expect(messagesSent()).toHaveLength(1);
+    expect(junkSends()[0].text).toContain('<code>731904</code>');
+  });
+
+  it('keeps one junk destination per user', async () => {
+    const client = { query: vi.fn(async sql => ({ rows: sql.startsWith('SELECT') ? [row] : sql.includes('RETURNING') ? [{ ...row, receives_junk: true }] : [] })) };
+    withTransaction.mockImplementation(fn => fn(client));
+    expect((await updateDestination('u1', DEFAULT_ID, { receivesJunk: true })).receivesJunk).toBe(true);
+    const updates = client.query.mock.calls.filter(([sql]) => sql.trim().startsWith('UPDATE'));
+    expect(updates[0][0]).toContain('SET receives_junk = false');
+    expect(updates[1][0]).toContain('receives_junk = $5');
+  });
+});
+
 describe('destination settings', () => {
   let client;
   beforeEach(() => {
@@ -883,7 +970,7 @@ describe('destination settings', () => {
   it('lists destinations without their tokens', async () => {
     const settings = await getTelegram('u1');
     expect(settings).toEqual({ destinations: [{
-      id: DEFAULT_ID, name: 'Telegram', isDefault: true, receivesCodes: false, enabled: true, tokenConfigured: true, chatId: '42', threadId: null,
+      id: DEFAULT_ID, name: 'Telegram', isDefault: true, receivesCodes: false, receivesJunk: false, enabled: true, tokenConfigured: true, chatId: '42', threadId: null,
       excerptLength: 1500, splitLong: true, batchLimit: 5, failures: 0, lastError: null,
     }] });
     expect(JSON.stringify(settings)).not.toContain(TOKEN.split(':')[1]);

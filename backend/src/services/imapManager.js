@@ -17,7 +17,7 @@ import { settleCids } from '../utils/cidRefs.js';
 import { logger } from './logger.js';
 import { recordBroadcast, recordWarning, recordSyncSignal } from './diagnosticsRing.js';
 import { decrypt } from './encryption.js';
-import { notifyNewMail } from './notifyNewMail.js';
+import { notifyJunkMail, notifyNewMail } from './notifyNewMail.js';
 import { redactEmail } from '../utils/redact.js';
 import { adjustFolderCounts, resolveSpamFolder, resolveTrashFolder, resolveAllTrashPaths } from '../utils/mailUtils.js';
 import { getAccountAddresses } from './mailAccess.js';
@@ -2154,6 +2154,29 @@ async function sequenceSetAboveUid(client, maxUid) {
   return seqs.length ? `${Math.min(...seqs)}:*` : null;
 }
 
+// The account's Junk folder: the one the server flags \Junk (SPECIAL-USE, or XLIST's \Spam as
+// imapflow reports it), else the spam folder the account maps.
+const JUNK_PATH_SQL = `COALESCE((SELECT f.path FROM folders f WHERE f.account_id = a.id AND f.special_use = '\\Junk'
+  AND NOT COALESCE(f.no_select, false) ORDER BY f.path LIMIT 1), a.folder_mappings->>'spam')`;
+
+async function junkFolderPath(accountId) {
+  const { rows } = await query(`SELECT ${JUNK_PATH_SQL} AS path FROM email_accounts a WHERE a.id = $1`, [accountId]);
+  return rows[0]?.path || null;
+}
+
+// Mail older than this is not announced as having just reached Junk: a move keeps INTERNALDATE,
+// so this keeps out old mail filed there by hand elsewhere.
+const ARRIVAL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const deliveredRecently = msg => !msg.internalDate || Date.now() - new Date(msg.internalDate).getTime() < ARRIVAL_MAX_AGE_MS;
+
+// The UIDNEXT a completed sync of a folder saw, which marks where new mail starts once the folder
+// holds no message to go by.
+function noteSyncedUidNext(mgr, account, folder, mailbox) {
+  const uidNext = Number(mailbox?.uidNext);
+  if (!Number.isSafeInteger(uidNext) || uidNext < 1 || !mailbox.uidValidity) return;
+  (mgr._syncedUidNext ??= new Map()).set(`${account.id}\n${folder}`, { validity: String(mailbox.uidValidity), uidNext });
+}
+
 // How long a reused pooled session gets to answer the NOOP that brings its view current.
 export const POOL_REFRESH_TIMEOUT_MS = 10000;
 
@@ -2954,10 +2977,14 @@ export class ImapManager {
       broadcast: (event, userId) => this.broadcast(event, userId),
     });
     this._folderStatusTimer = setInterval(() => {
-      query("SELECT * FROM email_accounts WHERE enabled AND protocol='imap'")
+      this._pinJunkFolders()
+        .catch(err => console.warn('Junk folder status pin:', err.message))
+        .then(() => query("SELECT * FROM email_accounts WHERE enabled AND protocol='imap'"))
         .then(({ rows }) => { for (const account of rows) this.folderStatusMonitor.refresh(account).catch(() => {}); })
         .catch(err => console.warn('Folder status scheduler:', err.message));
     }, 10000);
+    // `${accountId}\n${folder}` -> { validity, uidNext } as of the last completed sync of it.
+    this._syncedUidNext = new Map();
     this.connections = new Map();   // accountId -> ImapFlow (persistent sync connection)
     this.syncIntervals = new Map();
     this.pluginSyncIntervals = new Map(); // `${accountId}::${pluginId}` -> timer for a plugin's periodic sync tick
@@ -4666,6 +4693,19 @@ export class ImapManager {
     this.userFolderSyncIntervalMs.set(userId, newMs);
   }
 
+  // Junk is not watched by IDLE and waits its turn in the folder rotation, which on a large
+  // account is 10-30 minutes. For a user with a junk destination it is added to every
+  // folder-status cycle (one STATUS a minute, over the pool), and a change there syncs it.
+  async _pinJunkFolders() {
+    const { rows } = await query(`SELECT a.id, ${JUNK_PATH_SQL} AS junk_path
+      FROM email_accounts a
+      WHERE a.enabled AND a.protocol = 'imap'
+        AND EXISTS (SELECT 1 FROM telegram_destinations d WHERE d.user_id = a.user_id AND d.receives_junk AND d.enabled)`);
+    for (const row of rows) {
+      if (row.junk_path) this.folderStatusMonitor.noteChangedFolders(row.id, [row.junk_path]);
+    }
+  }
+
   scheduleCountRefresh(accountId, folders = []) {
     if (!accountId) return;
     this.folderStatusMonitor.noteChangedFolders(accountId, folders);
@@ -5099,7 +5139,7 @@ export class ImapManager {
    * @param {Object} [opts]
    *   @param {boolean} [opts.deferAutoMove=false] — tag only, never move (backfill)
    */
-  maybeClassifyNewMessage(account, messageId, parsed, { deferAutoMove = false } = {}) {
+  maybeClassifyNewMessage(account, messageId, parsed, { deferAutoMove = false, notifySpam = false } = {}) {
     if (!account?.antispam_enabled) return;
     classifyAndTagMessage(messageId, {
       headers: parsed?.parsedHeaders || [],
@@ -5124,6 +5164,11 @@ export class ImapManager {
         _guardMoveUid: (...args) => this._guardMoveUid(...args),
         _unguardMoveUid: (...args) => this._unguardMoveUid(...args),
       },
+    }).then(result => {
+      if (notifySpam && result?.verdict === 'spam') {
+        notifyJunkMail({ userId: account.user_id, accountName: account.name, source: 'verdict',
+          messages: [{ ...parsed, id: messageId, accountId: account.id }] });
+      }
     }).catch(err => {
       console.warn(`spam auto-classification failed (msg ${messageId}):`, err.message);
     });
@@ -5202,6 +5247,7 @@ export class ImapManager {
             uid_validity=COALESCE($3, uid_validity) WHERE account_id=$1 AND path=$2`,
           [account.id, folder, currentValidity]);
           await stampLastSync(account.id);
+          noteSyncedUidNext(this, account, folder, mailbox);
           return { insertedCount: 0, broadcastedNewMessages: false };
         }
 
@@ -5240,6 +5286,15 @@ export class ImapManager {
           [account.id, folder]
         );
         const maxKnownUid = Number(max_uid);
+        // Mail above this UID has just arrived; the first sync of a folder, a new UID epoch and
+        // the holes a later pass fills hold none. An empty folder has no UID to go by, so the
+        // UIDNEXT its last completed sync saw stands in.
+        const syncedUidNext = this._syncedUidNext?.get(`${account.id}\n${folder}`);
+        const arrivalFloor = uidValidityChanged ? null
+          : maxKnownUid > 0 ? maxKnownUid
+            : syncedUidNext && syncedUidNext.validity === String(currentValidity) ? syncedUidNext.uidNext - 1 : null;
+        // Unread mail that just arrived in a folder other than INBOX, announced if it is Junk.
+        const otherArrivals = [];
 
         let newMessages = [];
         let insertedCount = 0;
@@ -5418,10 +5473,12 @@ export class ImapManager {
               if (wantsInboxIngest) {
                 newInboxIds.push(result.rows[0].id);
               }
+              const arrival = arrivalFloor !== null && parsed.uid > arrivalFloor && !parsed.isRead && deliveredRecently(msg);
               if (!parsed.isRead) {
                 newMessages.push({ ...parsed, id: result.rows[0].id, accountId: account.id, folder });
+                if (arrival && folder !== 'INBOX') otherArrivals.push(newMessages[newMessages.length - 1]);
               }
-              this.maybeClassifyNewMessage(account, result.rows[0].id, parsed);
+              this.maybeClassifyNewMessage(account, result.rows[0].id, parsed, { notifySpam: arrival && folder === 'INBOX' });
             }
             // Propagate resolved thread_id to any earlier messages that used this
             // message as a provisional thread root (out-of-order delivery / sync).
@@ -5732,6 +5789,17 @@ export class ImapManager {
           }
         }
 
+        // Inbox rules never run here, so they do not apply to mail in Junk.
+        if (otherArrivals.length) {
+          try {
+            if (await junkFolderPath(account.id) === folder) {
+              notifyJunkMail({ userId: account.user_id, accountName: account.name, source: 'folder', messages: otherArrivals });
+            }
+          } catch (err) {
+            console.warn(`Junk notification for ${logAccount(account)}/${folder} skipped: ${err.message}`);
+          }
+        }
+
         // Inbox-ingest: hand the newly-arrived INBOX rows to any active ingest plugin so it can
         // re-evaluate the affected threads, independent of the unread notification path above —
         // an inbound reply that arrived already \Seen (read on another device) never enters
@@ -5764,6 +5832,7 @@ export class ImapManager {
         // worked out from synced rows (routes/draft.js), so say when a Drafts folder gained rows.
         if (insertedCount > 0 && folder !== 'INBOX') await noteDraftsChanged(this, account, folder);
         await stampLastSync(account.id);
+        noteSyncedUidNext(this, account, folder, mailbox);
         return { insertedCount, broadcastedNewMessages };
       } finally {
         lock.release();

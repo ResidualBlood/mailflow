@@ -2676,6 +2676,9 @@
     "codeDestination": "Ziel für Bestätigungscodes",
     "codeDestinationNone": "Keines",
     "codeDestinationHelp": "E-Mails mit Bestätigungscode werden zusätzlich hierher gesendet. Geht eine E-Mail schon an denselben Chat und dasselbe Thema, wird sie nur einmal gesendet.",
+    "junkDestination": "Ziel für Spam",
+    "junkDestinationNone": "Keins",
+    "junkDestinationHelp": "Neue Mail im Spam-Ordner des Servers und Mail, die MailFlow als Spam erkennt, wird mit Absender, Betreff und kurzem Auszug hierher gesendet. Ein Bestätigungscode darin geht zusätzlich an das Ziel für Codes. Posteingangsregeln gelten nicht für Mail im Spam-Ordner.",
     "botSource": "Bot für Telegram",
     "botSourceReuse": "Bot von „{{name}}“ verwenden",
     "botSourceNew": "Neues Bot-Token eingeben"

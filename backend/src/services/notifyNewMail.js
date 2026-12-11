@@ -2,7 +2,7 @@ import { newMailPushPayload, notifyRoutesOf } from './inboxRules.js';
 import { inboxUnreadTotal } from './notificationReconcile.js';
 import { sendPushToUser } from './pushNotifications.js';
 import { notifyWebhook } from './webhooks.js';
-import { notifyTelegram } from './telegram.js';
+import { notifyTelegram, notifyTelegramJunk } from './telegram.js';
 
 // Called only for alert-eligible INBOX arrivals. Delivery never blocks mail sync.
 export function notifyNewMail({ userId, accountName, alertMessages, alertCount }) {
@@ -23,4 +23,12 @@ export function notifyNewMail({ userId, accountName, alertMessages, alertCount }
     sendPushToUser(userId, basePayload)
       .catch(err => console.warn('Push notification error:', err.message));
   });
+}
+
+// Mail that reached Junk ('folder') or that MailFlow judged spam ('verdict'). Only Telegram
+// announces it, and only to a destination chosen for it; Web Push and webhooks stay quiet.
+export function notifyJunkMail({ userId, accountName, source, messages }) {
+  if (!messages.length) return;
+  notifyTelegramJunk({ userId, accountName, source, messages })
+    .catch(err => console.warn('Telegram junk notification error:', err.message));
 }

@@ -234,6 +234,23 @@ describe('Telegram destinations', () => {
     assert.ok(calls.filter(c => c.method === 'PUT').at(-1).url.endsWith('/destinations/codes'));
   });
 
+  test('chooses a junk destination and clears it again', async () => {
+    destinations = [stored(), stored({ id: 'junk', name: 'Junk', isDefault: false })];
+    await mount();
+    const junkSelect = [...host.querySelectorAll('select')].find(el => [...el.options].some(o => o.textContent === 'telegram.junkDestinationNone'));
+    assert.equal(junkSelect.value, '');
+    Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value').set.call(junkSelect, 'junk');
+    await act(async () => { junkSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true })); });
+    await flush();
+    assert.deepEqual(calls.filter(c => c.method === 'PUT').map(c => [c.url.split('/').pop(), c.body]), [['junk', { receivesJunk: true }]]);
+    assert.equal(junkSelect.value, 'junk');
+    Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value').set.call(junkSelect, '');
+    await act(async () => { junkSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true })); });
+    await flush();
+    assert.deepEqual(calls.filter(c => c.method === 'PUT').at(-1).body, { receivesJunk: false });
+    assert.ok(calls.filter(c => c.method === 'PUT').at(-1).url.endsWith('/destinations/junk'));
+  });
+
   test('parses both topic link forms and rejects anything else', () => {
     assert.deepEqual(parseTopicLink('https://t.me/c/1234567890/15'), { chatId: '-1001234567890', threadId: 15 });
     assert.deepEqual(parseTopicLink(' https://t.me/c/1234567890/15/1024 '), { chatId: '-1001234567890', threadId: 15 });

@@ -75,17 +75,17 @@ export function extractVerificationCode(text) {
 const flat = (value, max) => clip(String(value ?? '').replace(/\s+/g, ' ').trim(), max);
 
 const locales = {
-  en: { continued: '(continued)', part: 'Part {n}', truncated: '(truncated)', analysisFailed: 'AI analysis failed: {reason}' },
-  zhCN: { continued: '（未完待续）', part: '第 {n} 部分', truncated: '（已截断）', analysisFailed: 'AI 解读失败：{reason}' },
-  de: { continued: '(Fortsetzung folgt)', part: 'Teil {n}', truncated: '(gekürzt)', analysisFailed: 'KI-Auswertung fehlgeschlagen: {reason}' },
-  fr: { continued: '(à suivre)', part: 'Partie {n}', truncated: '(tronqué)', analysisFailed: 'Échec de l’analyse IA : {reason}' },
-  es: { continued: '(continúa)', part: 'Parte {n}', truncated: '(truncado)', analysisFailed: 'Falló el análisis de IA: {reason}' },
-  it: { continued: '(continua)', part: 'Parte {n}', truncated: '(troncato)', analysisFailed: 'Analisi IA non riuscita: {reason}' },
-  ru: { continued: '(продолжение следует)', part: 'Часть {n}', truncated: '(обрезано)', analysisFailed: 'Не удалось выполнить разбор ИИ: {reason}' },
-  pl: { continued: '(ciąg dalszy nastąpi)', part: 'Część {n}', truncated: '(obcięto)', analysisFailed: 'Analiza AI nie powiodła się: {reason}' },
-  cs: { continued: '(pokračování příště)', part: 'Část {n}', truncated: '(zkráceno)', analysisFailed: 'Rozbor AI selhal: {reason}' },
-  ptBR: { continued: '(continua)', part: 'Parte {n}', truncated: '(truncado)', analysisFailed: 'Falha na análise de IA: {reason}' },
-  ko: { continued: '(계속)', part: '{n}부', truncated: '(잘림)', analysisFailed: 'AI 분석 실패: {reason}' },
+  en: { continued: '(continued)', part: 'Part {n}', truncated: '(truncated)', analysisFailed: 'AI analysis failed: {reason}', junkFolder: '{account} Junk', junkVerdict: 'MailFlow marked as spam', fromJunk: 'From Junk' },
+  zhCN: { continued: '（未完待续）', part: '第 {n} 部分', truncated: '（已截断）', analysisFailed: 'AI 解读失败：{reason}', junkFolder: '{account} 垃圾箱', junkVerdict: 'MailFlow 判为垃圾', fromJunk: '来自垃圾箱' },
+  de: { continued: '(Fortsetzung folgt)', part: 'Teil {n}', truncated: '(gekürzt)', analysisFailed: 'KI-Auswertung fehlgeschlagen: {reason}', junkFolder: '{account} Spam-Ordner', junkVerdict: 'Von MailFlow als Spam erkannt', fromJunk: 'Aus dem Spam-Ordner' },
+  fr: { continued: '(à suivre)', part: 'Partie {n}', truncated: '(tronqué)', analysisFailed: 'Échec de l’analyse IA : {reason}', junkFolder: 'Indésirables {account}', junkVerdict: 'Classé comme spam par MailFlow', fromJunk: 'Depuis les indésirables' },
+  es: { continued: '(continúa)', part: 'Parte {n}', truncated: '(truncado)', analysisFailed: 'Falló el análisis de IA: {reason}', junkFolder: 'Correo no deseado de {account}', junkVerdict: 'MailFlow lo marcó como spam', fromJunk: 'Del correo no deseado' },
+  it: { continued: '(continua)', part: 'Parte {n}', truncated: '(troncato)', analysisFailed: 'Analisi IA non riuscita: {reason}', junkFolder: 'Posta indesiderata {account}', junkVerdict: 'Segnato come spam da MailFlow', fromJunk: 'Dalla posta indesiderata' },
+  ru: { continued: '(продолжение следует)', part: 'Часть {n}', truncated: '(обрезано)', analysisFailed: 'Не удалось выполнить разбор ИИ: {reason}', junkFolder: 'Спам {account}', junkVerdict: 'MailFlow счёл это спамом', fromJunk: 'Из папки «Спам»' },
+  pl: { continued: '(ciąg dalszy nastąpi)', part: 'Część {n}', truncated: '(obcięto)', analysisFailed: 'Analiza AI nie powiodła się: {reason}', junkFolder: 'Spam {account}', junkVerdict: 'MailFlow uznał to za spam', fromJunk: 'Z folderu Spam' },
+  cs: { continued: '(pokračování příště)', part: 'Část {n}', truncated: '(zkráceno)', analysisFailed: 'Rozbor AI selhal: {reason}', junkFolder: 'Nevyžádaná pošta {account}', junkVerdict: 'MailFlow to označil jako spam', fromJunk: 'Z nevyžádané pošty' },
+  ptBR: { continued: '(continua)', part: 'Parte {n}', truncated: '(truncado)', analysisFailed: 'Falha na análise de IA: {reason}', junkFolder: 'Lixo eletrônico de {account}', junkVerdict: 'O MailFlow marcou como spam', fromJunk: 'Do lixo eletrônico' },
+  ko: { continued: '(계속)', part: '{n}부', truncated: '(잘림)', analysisFailed: 'AI 분석 실패: {reason}', junkFolder: '{account} 스팸함', junkVerdict: 'MailFlow가 스팸으로 판단', fromJunk: '스팸함에서' },
 };
 const localeText = language => locales[Object.hasOwn(locales, language) ? language : 'en'];
 
@@ -248,7 +248,7 @@ export function sendTelegram(token, payload, { method = 'sendMessage', urgent = 
 
 export function publicDestination(row) {
   return {
-    id: row.id, name: row.name, isDefault: row.is_default, receivesCodes: row.receives_codes, enabled: row.enabled,
+    id: row.id, name: row.name, isDefault: row.is_default, receivesCodes: row.receives_codes, receivesJunk: row.receives_junk, enabled: row.enabled,
     tokenConfigured: !!row.bot_token, chatId: row.chat_id || '',
     threadId: row.message_thread_id == null ? null : Number(row.message_thread_id),
     excerptLength: row.excerpt_length, splitLong: row.split_long, batchLimit: row.batch_limit,
@@ -276,6 +276,7 @@ const FIELDS = {
   batchLimit: ['batch_limit', v => Number.isInteger(v) && v >= 1 && v <= 20, 'Messages per sync must be a whole number from 1 to 20'],
   isDefault: [null, v => typeof v === 'boolean', 'Invalid Telegram settings'],
   receivesCodes: ['receives_codes', v => typeof v === 'boolean', 'Invalid Telegram settings'],
+  receivesJunk: ['receives_junk', v => typeof v === 'boolean', 'Invalid Telegram settings'],
   botFrom: [null, v => typeof v === 'string' && UUID_RE.test(v), 'Invalid bot source'],
 };
 
@@ -355,6 +356,7 @@ export async function createDestination(userId, input) {
     const isDefault = rows.length === 0 || input.isDefault === true;
     if (isDefault) await client.query('UPDATE telegram_destinations SET is_default = false WHERE user_id = $1 AND is_default', [userId]);
     if (columns.receives_codes) await client.query('UPDATE telegram_destinations SET receives_codes = false WHERE user_id = $1 AND receives_codes', [userId]);
+    if (columns.receives_junk) await client.query('UPDATE telegram_destinations SET receives_junk = false WHERE user_id = $1 AND receives_junk', [userId]);
     const names = Object.keys(columns);
     const result = await client.query(
       `INSERT INTO telegram_destinations (user_id, is_default, ${names.join(', ')})
@@ -379,6 +381,9 @@ export async function updateDestination(userId, id, input) {
     }
     if (columns.receives_codes && !existing.receives_codes) {
       await client.query('UPDATE telegram_destinations SET receives_codes = false WHERE user_id = $1 AND receives_codes', [userId]);
+    }
+    if (columns.receives_junk && !existing.receives_junk) {
+      await client.query('UPDATE telegram_destinations SET receives_junk = false WHERE user_id = $1 AND receives_junk', [userId]);
     }
     const names = Object.keys(columns);
     const result = await client.query(
@@ -635,6 +640,33 @@ async function currentDestination(userId, row) {
   return ready(fresh);
 }
 
+// What already went out from Junk, and which codes already reached the code destination, by
+// account and Message-ID. Mail MailFlow judged spam and then moved to Junk turns up from both
+// sources, and a code in Inbox mail judged spam turns up from the Inbox and from Junk; each goes
+// out once. Mail without a Message-ID is never matched up, so it is never held back.
+const ANNOUNCED_TTL_MS = 24 * 60 * 60 * 1000;
+const ANNOUNCED_MAX = 5000;
+const announced = new Map();
+
+function firstAnnouncement(kind, userId, message) {
+  const messageId = String(message?.messageId || '').trim().toLowerCase();
+  if (!message?.accountId || !messageId) return true;
+  const key = `${kind}|${userId}|${message.accountId}|${messageId}`;
+  const now = Date.now();
+  if ((announced.get(key) || 0) > now) return false;
+  announced.delete(key);
+  announced.set(key, now + ANNOUNCED_TTL_MS);
+  for (const [old, until] of announced) {
+    if (announced.size <= ANNOUNCED_MAX && until > now) break;
+    announced.delete(old);
+  }
+  return true;
+}
+
+export function clearTelegramAnnouncements() {
+  announced.clear();
+}
+
 // alertMessages are the arrivals that already passed the inbox rules' notification settings, the
 // same set Web Push and the webhook announce; routes[i] are the notify rule settings that matched
 // alertMessages[i], in rule order. Every message goes out on its own: the notification first, from
@@ -755,11 +787,85 @@ export async function notifyTelegram({ userId, accountName, alertMessages, route
   };
 
   const codeDeliveries = codeTarget ? alertMessages.map(async (_, index) => {
-    if (chats[index].has(chatKey(codeTarget.row)) || !(await contentOf(index)).code) return null;
+    if (!(await contentOf(index)).code) return null;
+    const first = firstAnnouncement('code', userId, alertMessages[index]);
+    if (chats[index].has(chatKey(codeTarget.row)) || !first) return null;
     return deliverOne(codeTarget, { index, route: { ai: 'off' } }, { aiFollowUp: false });
   }) : [];
   const results = await Promise.all([...codeDeliveries, ...[...plans.values()].map(deliverDestination)]);
   return { deliveries: results.flat().filter(Boolean) };
+}
+
+const JUNK_EXCERPT_MAX = 300;
+
+// Mail that reached Junk (source 'folder') or that MailFlow judged spam (source 'verdict'), sent
+// to the destination chosen for it, without AI: the source, sender, subject and a short excerpt.
+// A code found in it also goes to the code destination, first in that bot's queue. With no junk
+// destination nothing is sent, not even the code.
+export async function notifyTelegramJunk({ userId, accountName, source, messages }) {
+  const started = Date.now();
+  const deadline = started + DELIVERY_BUDGET_MS;
+  const destinations = await userDestinations(userId);
+  const target = row => {
+    if (!usable(row)) return null;
+    try {
+      return ready(row);
+    } catch (err) {
+      console.warn(`Telegram destination ${row.id} skipped for user ${userId}: ${err.message}`);
+      return null;
+    }
+  };
+  const junkTarget = target(destinations.find(d => d.receives_junk));
+  if (!junkTarget) return { skipped: 'disabled' };
+  const codeRow = destinations.find(d => d.receives_codes);
+  const codeTarget = codeRow && chatKey(codeRow) !== chatKey(junkTarget.row) ? target(codeRow) : null;
+  const fresh = messages.filter(m => firstAnnouncement('junk', userId, m));
+  if (!fresh.length) return { skipped: 'duplicate' };
+
+  const language = destinations[0].language || 'en';
+  const text = localeText(language);
+  const label = source === 'verdict' ? text.junkVerdict : text.junkFolder.replace('{account}', flat(accountName || 'MailFlow', 40));
+  const codeLabel = source === 'verdict' ? text.junkVerdict : text.fromJunk;
+  const rows = await storedRows(fresh.map(m => m.id).filter(Boolean));
+  const fetchFrom = Math.max(0, fresh.length - BODY_FETCH_LIMIT);
+  const contents = fresh.map((message, index) => {
+    const fetchMs = index >= fetchFrom ? Math.min(BODY_FETCH_TIMEOUT_MS, deadline - MINIMAL_MESSAGE_MARGIN_MS - Date.now()) : 0;
+    return messageContent(message, rows.get(message.id), fetchMs).then(content => ({
+      ...content, code: extractVerificationCode(`${message.subject || ''}\n${content.text || content.snippet}`),
+    }));
+  });
+
+  const deliver = async ({ row, token }, message, content, fieldLabel) => {
+    const sender = message.fromName && message.fromEmail ? `${message.fromName} <${message.fromEmail}>` : message.fromName || message.fromEmail || '';
+    const { sent, error, cancelled } = await sendParts({ row, token }, telegramMessage({
+      label: fieldLabel, account: accountName, sender, subject: message.subject,
+      excerpt: content.snippet || content.text, excerptLength: Math.min(row.excerpt_length, JUNK_EXCERPT_MAX), code: content.code,
+    }), { parseMode: 'HTML', split: row.split_long, language, urgent: !!content.code, check: stillCurrent(userId, row) });
+    if (error) console.warn(`Telegram junk notification for message ${message.id} to destination ${row.id} failed for user ${userId} after ${Date.now() - started} ms: ${error}`);
+    else console.info(`Telegram junk notification for message ${message.id} reached destination ${row.id} after ${Date.now() - started} ms`);
+    if (!cancelled) await recordDelivery(row.id, row.revision, error || null);
+    return { destinationId: row.id, messageId: message.id, sent, ...(error ? { error } : {}) };
+  };
+
+  // As for new mail: above the destination's message limit, older mail without a code is counted.
+  const limit = junkTarget.row.batch_limit;
+  const results = await Promise.all(fresh.map(async (message, index) => {
+    const content = await contents[index];
+    const out = [];
+    const firstCode = !!content.code && firstAnnouncement('code', userId, message);
+    if (index >= fresh.length - limit || content.code) out.push(deliver(junkTarget, message, content, label));
+    if (firstCode && codeTarget) out.push(deliver(codeTarget, message, content, codeLabel));
+    return Promise.all(out);
+  }));
+  const deliveries = results.flat();
+  const counted = (await Promise.all(contents)).filter((c, index) => !c.code && index < fresh.length - limit).length;
+  if (counted) {
+    const count = await sendParts(junkTarget, `🗑 ${escapeHtml(webhookText(language, { account: flat(label, 200), count: counted }).title)}`,
+      { parseMode: 'HTML', language, check: stillCurrent(userId, junkTarget.row) });
+    if (count.error) console.warn(`Telegram junk count to destination ${junkTarget.row.id} failed for user ${userId}: ${count.error}`);
+    deliveries.push({ destinationId: junkTarget.row.id, count: counted, sent: count.sent, ...(count.error ? { error: count.error } : {}) });
+  }
+  return { deliveries };
 }
 
 // Plain text, no parse mode, so callers never need to escape anything. Without a destination id it

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./webhooks.js', () => ({ notifyWebhook: vi.fn() }));
 vi.mock('./db.js', () => ({ query: vi.fn() }));
 vi.mock('./pushNotifications.js', () => ({ sendPushToUser: vi.fn() }));
-vi.mock('./telegram.js', () => ({ notifyTelegram: vi.fn() }));
+vi.mock('./telegram.js', () => ({ notifyTelegram: vi.fn(), notifyTelegramJunk: vi.fn() }));
 import { notifyWebhook } from './webhooks.js';
 import { query } from './db.js';
 import { sendPushToUser } from './pushNotifications.js';

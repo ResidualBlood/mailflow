@@ -2676,6 +2676,9 @@
     "codeDestination": "Verification code destination",
     "codeDestinationNone": "None",
     "codeDestinationHelp": "Mail with a verification code is also sent here. Mail already going to the same chat and topic is sent once.",
+    "junkDestination": "Junk destination",
+    "junkDestinationNone": "None",
+    "junkDestinationHelp": "New mail in the server's Junk folder, and mail MailFlow judges spam, is sent here with its sender, subject and a short excerpt. A verification code in it also goes to the code destination. Inbox rules do not apply to mail in Junk.",
     "botSource": "Bot",
     "botSourceReuse": "Use the bot of “{{name}}”",
     "botSourceNew": "Enter a new bot token"

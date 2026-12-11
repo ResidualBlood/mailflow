@@ -166,10 +166,11 @@ export default function TelegramSettings() {
   };
   const removed = async () => { setMessage(t('telegram.removed')); await reload(); };
   const codeId = destinations?.find(d => d.receivesCodes)?.id || '';
-  const chooseCodes = async id => {
+  const junkId = destinations?.find(d => d.receivesJunk)?.id || '';
+  const choose = (flag, currentId) => async id => {
     setError(''); setMessage('');
     try {
-      await (id ? api.telegram.update(id, { receivesCodes: true }) : api.telegram.update(codeId, { receivesCodes: false }));
+      await (id ? api.telegram.update(id, { [flag]: true }) : api.telegram.update(currentId, { [flag]: false }));
       setMessage(t('telegram.saved'));
     } catch (err) { setError(err); }
     await reload();
@@ -184,12 +185,19 @@ export default function TelegramSettings() {
       {!destinations.length && !adding && <p style={{ ...helpStyle, margin: '0 0 14px' }}>{t('telegram.empty')}</p>}
       {destinations.length > 0 && <>
         <Field label={t('telegram.codeDestination')}>
-          <select style={fieldStyle} value={codeId} onChange={e => chooseCodes(e.target.value)}>
+          <select style={fieldStyle} value={codeId} onChange={e => choose('receivesCodes', codeId)(e.target.value)}>
             <option value="">{t('telegram.codeDestinationNone')}</option>
             {destinations.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
           </select>
         </Field>
         <p style={{ ...helpStyle, margin: '-6px 0 18px' }}>{t('telegram.codeDestinationHelp')}</p>
+        <Field label={t('telegram.junkDestination')}>
+          <select style={fieldStyle} value={junkId} onChange={e => choose('receivesJunk', junkId)(e.target.value)}>
+            <option value="">{t('telegram.junkDestinationNone')}</option>
+            {destinations.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+          </select>
+        </Field>
+        <p style={{ ...helpStyle, margin: '-6px 0 18px' }}>{t('telegram.junkDestinationHelp')}</p>
       </>}
       {destinations.map(d => <DestinationEditor key={d.id} destination={d} onSaved={saved} onRemoved={removed} />)}
       {adding

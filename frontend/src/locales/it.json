@@ -2676,6 +2676,9 @@
     "codeDestination": "Destinazione dei codici di verifica",
     "codeDestinationNone": "Nessuna",
     "codeDestinationHelp": "La posta con un codice di verifica viene inviata anche qui. La posta già diretta alla stessa chat e allo stesso argomento viene inviata una sola volta.",
+    "junkDestination": "Destinazione della posta indesiderata",
+    "junkDestinationNone": "Nessuna",
+    "junkDestinationHelp": "La nuova posta nella cartella Posta indesiderata del server, e quella che MailFlow considera spam, viene inviata qui con mittente, oggetto e un breve estratto. Un codice di verifica al suo interno va anche alla destinazione dei codici. Le regole della posta in arrivo non si applicano alla posta indesiderata.",
     "botSource": "Bot di Telegram",
     "botSourceReuse": "Usa il bot di «{{name}}»",
     "botSourceNew": "Inserisci un nuovo token del bot"

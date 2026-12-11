@@ -2699,6 +2699,9 @@
     "codeDestination": "Miejsce docelowe kodów weryfikacyjnych",
     "codeDestinationNone": "Brak",
     "codeDestinationHelp": "Poczta z kodem weryfikacyjnym jest wysyłana także tutaj. Poczta, która już trafia do tego samego czatu i wątku, jest wysyłana raz.",
+    "junkDestination": "Miejsce docelowe dla spamu",
+    "junkDestinationNone": "Brak",
+    "junkDestinationHelp": "Nowa poczta w folderze Spam na serwerze oraz poczta, którą MailFlow uznał za spam, jest wysyłana tutaj z nadawcą, tematem i krótkim fragmentem. Kod weryfikacyjny z niej trafia też do miejsca docelowego kodów. Reguły skrzynki odbiorczej nie dotyczą poczty w folderze Spam.",
     "botSource": "Bot w Telegramie",
     "botSourceReuse": "Użyj bota z „{{name}}”",
     "botSourceNew": "Wpisz nowy token bota"

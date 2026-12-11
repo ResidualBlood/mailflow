@@ -11,6 +11,7 @@ import mailRoutes from './mail.js';
 import { query } from '../services/db.js';
 import { imapManager } from '../index.js';
 import { pluginRegistry } from '../plugins/registry.js';
+import { TRASH_DELETE_UNSUPPORTED } from '../services/imapManager.js';
 
 const ACCOUNT_ID = 'c3c3c3c3-3333-4333-8333-c3c3c3c3c3c3';
 const ACCOUNT = { id: ACCOUNT_ID, user_id: 'user-1' };
@@ -93,6 +94,14 @@ describe('POST /api/mail/folders/empty — async background empty', () => {
     expect(clearedDb()).toBe(false);            // next sync reconciles instead
     expect(emittedType('folder_emptied')?.ok).toBe(false);
     expect(emittedType('sync_complete')).toBeUndefined();
+  });
+
+  it('passes on the code of a Trash its server empties itself (QQ Mail), so the toast can say so', async () => {
+    imapManager.emptyFolder.mockRejectedValue(Object.assign(new Error('Not deleting from Trash'), { code: TRASH_DELETE_UNSUPPORTED }));
+    expect((await empty('Trash')).status).toBe(202);
+    await tick();
+    expect(clearedDb()).toBe(false);
+    expect(emittedType('folder_emptied')).toMatchObject({ ok: false, code: TRASH_DELETE_UNSUPPORTED });
   });
 
   it('rejects a concurrent empty of the same folder with 409', async () => {

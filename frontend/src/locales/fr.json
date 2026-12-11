@@ -478,6 +478,7 @@
       "body": "Déplacé vers la corbeille.",
       "failTitle": "Échec de la suppression",
       "failBody": "Impossible de supprimer le message.",
+      "trashUnsupported": "QQ Mail ne permet pas à MailFlow de supprimer définitivement des messages. Videz les messages supprimés dans la version web de QQ Mail.",
       "conversationTitle": "Conversation supprimée",
       "nothingFromAccount": "Aucun message de ce compte à supprimer dans cette conversation"
     },

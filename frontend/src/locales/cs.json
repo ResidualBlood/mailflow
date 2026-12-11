@@ -357,6 +357,7 @@
       "body": "Odstraněno.",
       "failTitle": "Smazání se nezdařilo",
       "failBody": "Zprávu se nepodařilo smazat.",
+      "trashUnsupported": "QQ Mail nedovoluje MailFlow trvale mazat poštu. Vyprázdněte Smazané zprávy ve webové verzi QQ Mail.",
       "conversationTitle": "Konverzace smazána",
       "nothingFromAccount": "V této konverzaci není z tohoto účtu nic ke smazání"
     },

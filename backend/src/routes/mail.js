@@ -9,7 +9,7 @@ import { inboxUnreadTotal, stillNewMessages } from '../services/notificationReco
 import { requireAuth } from '../middleware/auth.js';
 import { imapManager } from '../index.js';
 import { extractImapError } from '../services/imapError.js';
-import { isConnectionRefusal } from '../services/imapManager.js';
+import { isConnectionRefusal, TRASH_DELETE_UNSUPPORTED } from '../services/imapManager.js';
 import { CARRIED_COLUMNS, rememberDroppedRows } from '../services/movedRowCarry.js';
 import { stripEmailHead, blockRemoteImages, rewriteEbayImageserUrls, rewriteAnchorHrefs, splitDarkScheme, proxyRemoteImages, remoteImageRefs } from '../services/emailSanitizer.js';
 import { imageProxyPath, proxyWidth, fetchProxiedImage, createUserLimiter } from '../services/imageProxy.js';
@@ -1437,7 +1437,8 @@ router.post('/folders/empty', async (req, res) => {
       imapManager.broadcast({ type: 'sync_complete', accountId }, account.user_id);
     } catch (err) {
       console.error(`Async emptyFolder failed for ${path}:`, err.message);
-      imapManager.broadcast({ type: 'folder_emptied', accountId, folder: path, ok: false }, account.user_id);
+      imapManager.broadcast({ type: 'folder_emptied', accountId, folder: path, ok: false,
+        ...(err.code === TRASH_DELETE_UNSUPPORTED ? { code: err.code } : {}) }, account.user_id);
     } finally {
       emptyInFlight.delete(inflightKey);
     }
@@ -1661,6 +1662,7 @@ router.post('/messages/bulk-delete', async (req, res) => {
     // trashMoveSucceeded: moved from a non-Trash folder into Trash.
     const expungeSucceeded = [];
     const expungeRefused = []; // rows whose uid holds another message on the server
+    const trashDeleteUnsupported = []; // ids left in a Trash its server empties itself (refuseTrashDelete)
     const trashMoveSucceeded = []; // { msg, trashPath, newUid }
     const accountsById = {};
 
@@ -1692,7 +1694,16 @@ router.post('/messages/bulk-delete', async (req, res) => {
           // As the single delete: a uid is expunged only while its server copy is still the
           // row's message.
           const expectRows = new Map(folderMsgs.map(m => [Number(m.uid), m]));
-          const { succeeded, failed, mismatched } = await imapManager.bulkPermanentDelete(account, folderMsgs.map(m => m.uid), expungeFolder, { expectRows });
+          let result;
+          try {
+            result = await imapManager.bulkPermanentDelete(account, folderMsgs.map(m => m.uid), expungeFolder, { expectRows });
+          } catch (err) {
+            if (err.code !== TRASH_DELETE_UNSUPPORTED) throw err;
+            console.warn(`bulk-delete: ${err.message}`);
+            trashDeleteUnsupported.push(...folderMsgs.map(m => m.id));
+            continue;
+          }
+          const { succeeded, failed, mismatched } = result;
           for (const uid of succeeded) expungeSucceeded.push(uidToMsg.get(String(uid)));
           for (const uid of failed) console.error(`bulk-delete IMAP expunge uid ${uid} from ${expungeFolder}: IMAP delete failed`);
           for (const uid of mismatched) {
@@ -1819,7 +1830,7 @@ router.post('/messages/bulk-delete', async (req, res) => {
     // Refresh GTD section data for any deleted thread that still carries a GTD label sibling.
     notifyMailMutation(owned, req.session.userId);
 
-    res.json({ ok: true, deleted: allSucceeded });
+    res.json({ ok: true, deleted: allSucceeded, ...(trashDeleteUnsupported.length ? { trashDeleteUnsupported } : {}) });
   } catch (err) {
     console.error('bulk-delete error:', err);
     res.status(500).json({ error: 'Failed to delete messages' });
@@ -2527,6 +2538,15 @@ async function refuseStaleExpunge(req, res, account, message, wasUnread) {
   return res.status(409).json({ error: 'This message changed on the server and was not deleted. Refresh and try again.' });
 }
 
+// The engine refuses a delete from Trash on an account whose server is never sent EXPUNGE (QQ
+// Mail): that server empties its own Trash, and the user can empty it in the provider's web mail.
+function refuseTrashDelete(res) {
+  return res.status(409).json({
+    error: 'This mail provider (QQ Mail) does not let MailFlow delete mail permanently. Empty Deleted Messages in its web mail.',
+    code: TRASH_DELETE_UNSUPPORTED,
+  });
+}
+
 // Delete (move to trash; drafts are permanently deleted)
 async function deleteMessage(req, res, id) {
   const message = await findOwnedMessage(req.session.userId, id, { columns: 'm.*, a.user_id' });
@@ -2543,6 +2563,7 @@ async function deleteMessage(req, res, id) {
     try {
       deleted = await imapManager.permanentDeleteMessage(account, message.uid, message.folder, { expectRow: message });
     } catch (err) {
+      if (err.code === TRASH_DELETE_UNSUPPORTED) return refuseTrashDelete(res);
       console.error('IMAP permanent delete (draft) failed:', err.message);
       return res.status(500).json({ error: 'Failed to delete draft' });
     }
@@ -2611,6 +2632,7 @@ async function deleteMessage(req, res, id) {
     try {
       deleted = await imapManager.permanentDeleteMessage(account, message.uid, message.folder, { expectRow: message });
     } catch (err) {
+      if (err.code === TRASH_DELETE_UNSUPPORTED) return refuseTrashDelete(res);
       console.error('IMAP permanent delete failed:', err.message);
       return res.status(500).json({ error: 'Failed to delete message' });
     }

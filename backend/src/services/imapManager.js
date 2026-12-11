@@ -19,7 +19,7 @@ import { recordBroadcast, recordWarning, recordSyncSignal } from './diagnosticsR
 import { decrypt } from './encryption.js';
 import { notifyNewMail } from './notifyNewMail.js';
 import { redactEmail } from '../utils/redact.js';
-import { adjustFolderCounts, resolveSpamFolder } from '../utils/mailUtils.js';
+import { adjustFolderCounts, resolveSpamFolder, resolveTrashFolder, resolveAllTrashPaths } from '../utils/mailUtils.js';
 import { getAccountAddresses } from './mailAccess.js';
 import { resolveForConnection, createPinnedLookup } from './hostValidation.js';
 import { getConnectionPolicy } from './connectionPolicy.js';
@@ -2794,7 +2794,7 @@ async function fetchArrivals(client, toFolder, uidNext) {
 // it: in the destination it can belong to another message, which every later action on the row
 // would then reach (#665). So the message is FETCHed before the move and found among the
 // destination's arrivals afterwards, on the same session (pairMovedCopies).
-async function moveOneUid(client, uid, fromFolder, toFolder) {
+async function moveOneUid(client, uid, fromFolder, toFolder, moveOpts) {
   const follow = !client.capabilities?.has('UIDPLUS');
   let result;
   let uidNext = null;
@@ -2805,7 +2805,7 @@ async function moveOneUid(client, uid, fromFolder, toFolder) {
       uidNext = await uidNextOf(client, toFolder);
       if (uidNext != null) before = await fetchCopies(client, String(uid));
     }
-    result = await moveUids(client, String(uid), toFolder);
+    result = await moveUids(client, String(uid), toFolder, moveOpts);
   } finally {
     lock.release();
   }
@@ -2868,7 +2868,9 @@ export async function expungeUids(client, range) {
   }
 }
 
-async function moveUids(client, range, toFolder) {
+// `expunge: false` is for a noExpunge server (providers.js): without MOVE the source is only
+// flagged \Deleted after the copy, and left for the server to clean.
+async function moveUids(client, range, toFolder, { expunge = true } = {}) {
   // imapflow's own test for MOVE (hasCapability in lib/tools.js), where IMAP4rev2 includes
   // it. This must never say yes where imapflow says no, or its unchecked fallback runs.
   const caps = client.capabilities;
@@ -2878,6 +2880,12 @@ async function moveUids(client, range, toFolder) {
 
   const copied = await client.messageCopy(range, toFolder, { uid: true });
   if (!copied) return false;
+  if (!expunge) {
+    if ((await client.messageFlagsAdd([].concat(range).join(','), ['\\Deleted'], { uid: true })) === false) {
+      console.warn(`Move ${client.mailbox?.path} → ${toFolder} of UID(s) ${range}: copied, but the source could not be flagged \\Deleted — the message is now in both folders`);
+    }
+    return copied;
+  }
   // The copy has landed, so a failed delete leaves the message in both folders rather than
   // losing it. imapflow's fallback reports that as moved too; callers that retry a failed
   // move (snooze wake-up) would otherwise add another copy on every attempt.
@@ -2885,6 +2893,33 @@ async function moveUids(client, range, toFolder) {
     console.warn(`Emulated move ${client.mailbox?.path} → ${toFolder} of UID(s) ${range}: copied, but the source could not be deleted — the message is now in both folders`);
   }
   return copied;
+}
+
+const moveOptsFor = account => ({ expunge: !providerProfile(account).noExpunge });
+
+// On a noExpunge account (providers.js) a delete is a move to the server's Trash, and a delete from
+// Trash is refused with this code, before anything is sent: the server cleans its own Trash.
+export const TRASH_DELETE_UNSUPPORTED = 'trash_delete_unsupported';
+
+// Where a noExpunge account's deletes from `folder` go: the folder the server flags \Trash, else
+// the account's Trash as the routes resolve it. Throws TRASH_DELETE_UNSUPPORTED when `folder` is
+// that Trash or one the routes count as Trash, and an error when there is no Trash to move to.
+async function noExpungeTrash(client, account, folder) {
+  const listed = await client.list();
+  if (!Array.isArray(listed)) throw new Error('LIST failed, so the Trash folder is not known');
+  const trash = listed.find(b => b.specialUse === '\\Trash' && !b.flags?.has('\\Noselect'))?.path
+    ?? await resolveTrashFolder(account.id, account.folder_mappings);
+  if (folder === trash || (await resolveAllTrashPaths(account.id, account.folder_mappings)).has(folder)) {
+    throw Object.assign(new Error(`Not deleting from ${folder}: it is this account's Trash, which its server empties itself`), { code: TRASH_DELETE_UNSUPPORTED });
+  }
+  if (!trash) throw new Error(`No Trash folder to move the mail deleted from ${folder} to`);
+  return trash;
+}
+
+// expungeUids, or with `trash` (from noExpungeTrash) a move there that sends no EXPUNGE.
+async function deleteUids(client, range, trash) {
+  if (!trash) return expungeUids(client, range);
+  return (await moveUids(client, range, trash, { expunge: false })) !== false;
 }
 
 // Tells the user's tabs that a Drafts folder changed, so the Inbox re-checks its reply-draft
@@ -7867,7 +7902,7 @@ export class ImapManager {
 
   async moveMessageGetNewUid(account, uid, fromFolder, toFolder) {
     try {
-      return await withFreshClient(account, client => moveOneUid(client, uid, fromFolder, toFolder));
+      return await withFreshClient(account, client => moveOneUid(client, uid, fromFolder, toFolder, moveOptsFor(account)));
     } catch (err) {
       console.error(`moveMessageGetNewUid failed: uid=${uid}:`, err.message);
       throw err;
@@ -7902,10 +7937,17 @@ export class ImapManager {
 
   async emptyFolder(account, folder) {
     return withFreshClient(account, async (client) => {
+      // Outside the try, whose catch takes an error that mentions "empty" for an empty folder.
+      const trash = providerProfile(account).noExpunge ? await noExpungeTrash(client, account, folder) : null;
       const lock = await client.getMailboxLock(folder);
       try {
         if (!client.mailbox || client.mailbox.exists === 0) return;
-        await this._deleteAllInFolder(client, folder);
+        if (trash) {
+          await this._chunkedFolderOp(client, folder, { all: true },
+            (c, range) => moveUids(c, range, trash, { expunge: false }), { label: 'messageMove' });
+        } else {
+          await this._deleteAllInFolder(client, folder);
+        }
       } catch (err) {
         const msg = (err.message || '').toLowerCase();
         // Non-fatal if folder is already empty or server reports no messages
@@ -8019,7 +8061,7 @@ export class ImapManager {
 
   async moveMessage(account, uid, fromFolder, toFolder) {
     try {
-      return await withFreshClient(account, client => moveOneUid(client, uid, fromFolder, toFolder));
+      return await withFreshClient(account, client => moveOneUid(client, uid, fromFolder, toFolder, moveOptsFor(account)));
     } catch (err) {
       console.error(`moveMessage failed: uid=${uid}:`, err.message);
       throw err;
@@ -8036,6 +8078,7 @@ export class ImapManager {
   async permanentDeleteMessage(account, uid, folder, { expectMessageId, expectRow, expectUidValidity } = {}) {
     const expected = expectRow ?? (expectMessageId === undefined ? undefined : { message_id: expectMessageId });
     return withFreshClient(account, async (client) => {
+      const trash = providerProfile(account).noExpunge ? await noExpungeTrash(client, account, folder) : null;
       const lock = await client.getMailboxLock(folder);
       try {
         if (expectUidValidity != null && String(client.mailbox?.uidValidity) !== String(expectUidValidity)) return false;
@@ -8049,7 +8092,7 @@ export class ImapManager {
           if (!isRowsMessage(expected, copy)) return false;
           if (!bareMessageId(expected.message_id) && await hasOtherMatch(client, expected, uid)) return false;
         }
-        if (!(await expungeUids(client, String(uid)))) throw new Error('messageDelete returned false — server did not confirm deletion');
+        if (!(await deleteUids(client, String(uid), trash))) throw new Error('messageDelete returned false — server did not confirm deletion');
         return true;
       } finally {
         lock.release();
@@ -8172,6 +8215,7 @@ export class ImapManager {
     const mid = bareMessageId(row?.message_id);
     if (!mid) return null;
     return withFreshClient(account, async (client) => {
+      const trash = providerProfile(account).noExpunge ? await noExpungeTrash(client, account, folder) : null;
       const lock = await client.getMailboxLock(folder);
       try {
         // A header SEARCH matches substrings, so each hit is checked against the row.
@@ -8182,7 +8226,7 @@ export class ImapManager {
           if (copy.envelope && copy.uid !== Number(staleUid) && isRowsMessage(row, copy)) matches.push(copy.uid);
         }
         if (matches.length !== 1) return null;
-        if (!(await expungeUids(client, String(matches[0])))) return null;
+        if (!(await deleteUids(client, String(matches[0]), trash))) return null;
         return matches[0];
       } finally {
         lock.release();
@@ -8216,7 +8260,7 @@ export class ImapManager {
           if (destUidNextBefore != null && !client.capabilities?.has('UIDPLUS')) {
             before = await fetchCopies(client, uids.map(String).join(','));
           }
-          result = await moveUids(client, uids.map(String), toFolder);
+          result = await moveUids(client, uids.map(String), toFolder, moveOptsFor(account));
         } finally {
           lock.release();
         }
@@ -8360,6 +8404,7 @@ export class ImapManager {
     let mismatched = [];
     try {
       await withFreshClient(account, async (client) => {
+        const trash = providerProfile(account).noExpunge ? await noExpungeTrash(client, account, folder) : null;
         const lock = await client.getMailboxLock(folder);
         try {
           if (expectRows) {
@@ -8380,7 +8425,7 @@ export class ImapManager {
             }
             ({ gone, same: toDelete, other: mismatched } = sorted);
           }
-          if (toDelete.length && !(await expungeUids(client, toDelete.map(String).join(',')))) {
+          if (toDelete.length && !(await deleteUids(client, toDelete.map(String).join(','), trash))) {
             throw new Error('bulk messageDelete returned false — server did not confirm deletion');
           }
         } finally {
@@ -8390,6 +8435,7 @@ export class ImapManager {
       const refused = new Set(mismatched);
       return { succeeded: uids.filter(uid => !refused.has(uid)), failed: [], mismatched };
     } catch (err) {
+      if (err.code === TRASH_DELETE_UNSUPPORTED) throw err;
       console.warn(`bulkPermanentDelete ${folder}: batch failed (${err.message}), verifying via UID SEARCH`);
       try {
         const remaining = await withFreshClient(account, async (client) => {

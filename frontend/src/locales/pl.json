@@ -480,6 +480,7 @@
       "body": "Usunięto.",
       "failTitle": "Usuwanie nie powiodło się",
       "failBody": "Nie udało się usunąć wiadomości.",
+      "trashUnsupported": "QQ Mail nie pozwala MailFlow trwale usuwać poczty. Opróżnij Usunięte wiadomości w wersji webowej QQ Mail.",
       "conversationTitle": "Konwersacja usunięta",
       "nothingFromAccount": "W tej konwersacji nie ma nic z tego konta do usunięcia"
     },

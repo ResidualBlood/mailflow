@@ -11,6 +11,7 @@ import { scheduledFeed } from '../utils/scheduledFeed.js';
 import { SOCKET_CAUGHT_UP_EVENT } from '../utils/resumeRefresh.js';
 import { isRoleView, roleViewShowsFolder } from '../utils/roleViews.js';
 import { requestNotificationReconcile } from '../utils/notificationReconcile.js';
+import { trashDeleteRefusalBody } from '../utils/trashDeleteRefusal.js';
 
 const NOTIFICATION_RECONCILE_EVENTS = new Set([
   'message_flags', 'flags_synced', 'folder_updated', 'folder_counts', 'folder_emptied', 'sync_complete',
@@ -326,7 +327,8 @@ export function useWebSocket() {
         // Background empty finished (see mail.js /folders/empty). Toast the outcome and refresh
         // the view and counts either way — on failure the messages are still on the server and
         // should reappear.
-        addNotification({ title: data.ok ? t('sidebar.emptied') : t('sidebar.emptyFailed') });
+        const refusal = data.ok ? null : trashDeleteRefusalBody(t, { err: data });
+        addNotification({ title: data.ok ? t('sidebar.emptied') : t('sidebar.emptyFailed'), ...(refusal ? { body: refusal } : {}) });
         window.dispatchEvent(new CustomEvent('mailflow:refresh'));
         window.dispatchEvent(new CustomEvent('mailflow:sync_done'));
         api.getUnreadCounts().then(_applyServerCounts).catch(() => {});

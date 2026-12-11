@@ -31,6 +31,9 @@
 //                       never answers NOOP with EXISTS.
 // newMailBySequence:    sync finds new mail with SEARCH and fetches it by sequence number, for a
 //                       server whose UID FETCH n:* leaves out mail that has just arrived.
+// noExpunge:            never send EXPUNGE or UID EXPUNGE. A delete moves the mail to the server's
+//                       Trash, and Trash itself is left for the server to clean (imapManager.js
+//                       noExpungeTrash).
 export const PROVIDERS = {
   google: {
     // Gmail folders are label memberships; matching Message-IDs are not proof of a move.
@@ -216,6 +219,9 @@ export const PROVIDERS = {
   // UIDNEXT lagging as long, while SEARCH and FETCH by sequence number returned it within 5s. So
   // the poll asks STATUS even with INBOX selected, and sync fetches new mail by sequence number.
   // Before this, QQ mail waited for the folder-status pass or the staleness probe to find it.
+  // QQ's UID EXPUNGE also cannot be trusted with the set it is given: on imap.qq.com one over
+  // UIDs 8362-8367 removed 8362, left 8363-8367 flagged \Deleted in INBOX, and removed UID 2,
+  // which was not in the set and never reached Deleted Messages. So nothing is expunged there.
   tencent: {
     batchSize: 100, batchDelay: 1500, errorDelay: 15000, batchesPerConn: 15,
     connectStaggerMs: 500,
@@ -229,6 +235,7 @@ export const PROVIDERS = {
     statusPoll: true,
     statusPollSelected: true,
     newMailBySequence: true,
+    noExpunge: true,
   },
   generic: {
     batchSize: 100, batchDelay: 1500, errorDelay: 15000, batchesPerConn: 15,

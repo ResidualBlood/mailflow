@@ -450,6 +450,30 @@ describe('classifyAndTagMessage — deferAutoMove (backfill path)', () => {
   });
 });
 
+describe('classifyAndTagMessage — onVerdict', () => {
+  it('reports the verdict as soon as it is stored, before the auto-move finishes', async () => {
+    getModelForUser.mockResolvedValue(trainedModel(200));
+    query.mockResolvedValueOnce({
+      rows: [messageRow({
+        subject: 'CHEAP VIAGRA!!! WIN $$$',
+        body_text: 'Click here. Buy now. Limited time offer, act now!',
+        from_email: 'spammer@spoof.biz',
+        attachments: [{ filename: 'invoice.exe' }],
+      })],
+    });
+    const imap = imapFacade();
+    let finishMove;
+    imap.moveMessage.mockReturnValue(new Promise(resolve => { finishMove = resolve; }));
+    const onVerdict = vi.fn();
+    const result = classifyAndTagMessage(MESSAGE_ID, { imap, onVerdict });
+    await vi.waitFor(() => expect(imap.moveMessage).toHaveBeenCalled());
+    expect(onVerdict).toHaveBeenCalledWith('spam');
+    finishMove(200);
+    expect((await result).moved).toBe(true);
+    expect(onVerdict).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('classifyAndTagMessage — auto-move failure does not throw', () => {
   it('logs and keeps the verdict when the IMAP move fails', async () => {
       getModelForUser.mockResolvedValue(trainedModel(200));

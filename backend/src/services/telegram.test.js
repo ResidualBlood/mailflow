@@ -949,6 +949,37 @@ describe('junk destination', () => {
     expect(junkSends()[0].text).toContain('<code>731904</code>');
   });
 
+  describe('Inbox mail MailFlow judges spam', () => {
+    const ham = { ...spam, id: 'h1', messageId: '<ham-1@ok.example>', subject: 'Lunch', snippet: 'See you at noon.' };
+    const inbox = (alertMessages, verdicts) => notifyTelegram({ userId: 'u1', accountName: 'Gmail', alertMessages, routes: [], spamVerdicts: new Map(Object.entries(verdicts)) });
+
+    it('goes only to the junk destination: no ordinary notification, and its code comes from there', async () => {
+      dests = [destination(), codes(), junk()];
+      await inbox([codeMail, ham], { j2: Promise.resolve('spam'), h1: Promise.resolve('ham') });
+      expect(messagesSent().map(b => b.text)).toEqual([expect.stringContaining('Lunch')]);
+      expect(sentTo(TOKEN).filter(b => b.chat_id === '-100999')).toHaveLength(0);
+      await junkMail([codeMail], 'verdict');
+      expect(sentTo(TOKEN).filter(b => b.chat_id === '-100999')).toEqual([expect.objectContaining({ text: expect.stringContaining('<code>731904</code>') })]);
+      expect(junkSends()).toHaveLength(1);
+    });
+
+    it('keeps the ordinary notification while no junk destination is chosen', async () => {
+      dests = [destination(), codes()];
+      await inbox([codeMail], { j2: Promise.resolve('spam') });
+      expect(sentTo(TOKEN).map(b => b.chat_id).sort()).toEqual(['-100999', '42']);
+    });
+
+    it('keeps the ordinary notification, with a warning, when the verdict is not ready in time', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      dests = [destination(), junk()];
+      const result = inbox([codeMail], { j2: new Promise(() => {}) });
+      await vi.advanceTimersByTimeAsync(5000);
+      await result;
+      expect(sentTo(TOKEN).map(b => b.chat_id)).toEqual(['42']);
+      expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('spam verdict'));
+    });
+  });
+
   it('keeps one junk destination per user', async () => {
     const client = { query: vi.fn(async sql => ({ rows: sql.startsWith('SELECT') ? [row] : sql.includes('RETURNING') ? [{ ...row, receives_junk: true }] : [] })) };
     withTransaction.mockImplementation(fn => fn(client));

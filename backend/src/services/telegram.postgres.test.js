@@ -15,7 +15,7 @@ const migration = name => readFile(new URL(`../../migrations/${name}`, import.me
 describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('Telegram destinations on PostgreSQL', () => {
   let database, oldKey;
   const schema = `telegram_test_${randomUUID().replaceAll('-', '')}`;
-  const users = { configured: randomUUID(), chatOnly: randomUUID(), empty: randomUUID(), fresh: randomUUID() };
+  const users = { configured: randomUUID(), chatOnly: randomUUID(), empty: randomUUID(), fresh: randomUUID(), junk: randomUUID() };
   const rows = async userId => (await database.query('SELECT * FROM telegram_destinations WHERE user_id = $1 ORDER BY created_at, name', [userId])).rows;
 
   beforeAll(async () => {
@@ -33,6 +33,7 @@ describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('Telegram destinations 
       ($3, false, NULL, '42', 0, NULL),
       ($4, false, NULL, NULL, 0, NULL)`, [users.configured, encrypt(TOKEN), users.chatOnly, users.empty]);
     await database.query(await migration('0083_telegram_destinations.sql'));
+    await database.query(await migration('0084_telegram_junk_destination.sql'));
     query.mockImplementation((sql, params) => database.query(sql, params));
     withTransaction.mockImplementation(async fn => {
       const client = await database.connect();
@@ -60,7 +61,7 @@ describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('Telegram destinations 
 
   it('turns each saved Telegram setup into that user\'s default destination, unchanged', async () => {
     const [migrated] = await rows(users.configured);
-    expect(migrated).toMatchObject({ name: 'Telegram', is_default: true, enabled: true, chat_id: '-1001234567890', message_thread_id: null, receives_codes: false, failures: 2,
+    expect(migrated).toMatchObject({ name: 'Telegram', is_default: true, enabled: true, chat_id: '-1001234567890', message_thread_id: null, receives_codes: false, receives_junk: false, failures: 2,
       last_error: 'Telegram returned HTTP 502', excerpt_length: 1500, split_long: true, batch_limit: 5 });
     expect(decrypt(migrated.bot_token)).toBe(TOKEN);
     expect(await rows(users.chatOnly)).toEqual([expect.objectContaining({ is_default: true, enabled: false, chat_id: '42', bot_token: null })]);
@@ -115,6 +116,18 @@ describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('Telegram destinations 
       .rejects.toThrow(/duplicate key/);
     await expect(database.query(`INSERT INTO telegram_destinations (user_id, name, batch_limit) VALUES ($1, 'a', 0)`, [users.fresh]))
       .rejects.toThrow(/check constraint/);
+  });
+
+  it('keeps one junk destination per user, none by default', async () => {
+    const main = await createDestination(users.junk, { name: 'Main', enabled: true, token: TOKEN, chatId: '1' });
+    const junk = await createDestination(users.junk, { name: 'Junk', enabled: true, chatId: '-1003', botFrom: main.id, receivesJunk: true });
+    expect([main.receivesJunk, junk.receivesJunk]).toEqual([false, true]);
+    await updateDestination(users.junk, main.id, { receivesJunk: true });
+    expect((await rows(users.junk)).map(r => [r.name, r.receives_junk])).toEqual([['Main', true], ['Junk', false]]);
+    await updateDestination(users.junk, main.id, { receivesJunk: false });
+    expect((await getTelegram(users.junk)).destinations.map(d => d.receivesJunk)).toEqual([false, false]);
+    await expect(database.query(`INSERT INTO telegram_destinations (user_id, name, receives_junk) VALUES ($1, 'a', true), ($1, 'b', true)`, [users.junk]))
+      .rejects.toThrow(/duplicate key/);
   });
 
   it('never lets one user touch another user\'s destination', async () => {

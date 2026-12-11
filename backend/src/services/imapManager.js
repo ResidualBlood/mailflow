@@ -5139,11 +5139,16 @@ export class ImapManager {
    * @param {Object} [opts]
    *   @param {boolean} [opts.deferAutoMove=false] — tag only, never move (backfill)
    */
+  // With notifySpam it returns a promise of the verdict, settled once it is stored (null when
+  // there is none), and announces mail judged spam to the Telegram junk destination.
   maybeClassifyNewMessage(account, messageId, parsed, { deferAutoMove = false, notifySpam = false } = {}) {
-    if (!account?.antispam_enabled) return;
+    if (!account?.antispam_enabled) return undefined;
+    let settle;
+    const verdict = new Promise(resolve => { settle = resolve; });
     classifyAndTagMessage(messageId, {
       headers: parsed?.parsedHeaders || [],
       deferAutoMove,
+      onVerdict: settle,
       imap: {
         // Serialized per account (AUTO_MOVE_MAX_CONCURRENT_PER_ACCOUNT): the
         // classification above keeps running concurrently, only the IMAP move is
@@ -5165,13 +5170,16 @@ export class ImapManager {
         _unguardMoveUid: (...args) => this._unguardMoveUid(...args),
       },
     }).then(result => {
+      settle(result?.verdict ?? null);
       if (notifySpam && result?.verdict === 'spam') {
         notifyJunkMail({ userId: account.user_id, accountName: account.name, source: 'verdict',
           messages: [{ ...parsed, id: messageId, accountId: account.id }] });
       }
     }).catch(err => {
+      settle(null);
       console.warn(`spam auto-classification failed (msg ${messageId}):`, err.message);
     });
+    return notifySpam ? verdict : undefined;
   }
 
   async syncMessages(account, client, folder = 'INBOX', limit = 50, prefetchBody = true, noBodyParts = false) {
@@ -5295,6 +5303,8 @@ export class ImapManager {
             : syncedUidNext && syncedUidNext.validity === String(currentValidity) ? syncedUidNext.uidNext - 1 : null;
         // Unread mail that just arrived in a folder other than INBOX, announced if it is Junk.
         const otherArrivals = [];
+        // INBOX arrival id -> promise of its antispam verdict, for the notification.
+        const spamVerdicts = new Map();
 
         let newMessages = [];
         let insertedCount = 0;
@@ -5478,7 +5488,8 @@ export class ImapManager {
                 newMessages.push({ ...parsed, id: result.rows[0].id, accountId: account.id, folder });
                 if (arrival && folder !== 'INBOX') otherArrivals.push(newMessages[newMessages.length - 1]);
               }
-              this.maybeClassifyNewMessage(account, result.rows[0].id, parsed, { notifySpam: arrival && folder === 'INBOX' });
+              const verdict = this.maybeClassifyNewMessage(account, result.rows[0].id, parsed, { notifySpam: arrival && folder === 'INBOX' });
+              if (verdict) spamVerdicts.set(result.rows[0].id, verdict);
             }
             // Propagate resolved thread_id to any earlier messages that used this
             // message as a provisional thread root (out-of-order delivery / sync).
@@ -5756,7 +5767,7 @@ export class ImapManager {
           // for them or for mark_read-silenced messages would be misleading.
           // Fire-and-forget: push errors are non-fatal.
           if (folder === 'INBOX' && alertMessages.length > 0) {
-            notifyNewMail({ userId: account.user_id, accountName: account.name, alertMessages, alertCount });
+            notifyNewMail({ userId: account.user_id, accountName: account.name, alertMessages, alertCount, spamVerdicts });
           }
           // Pre-warm the body cache for newly arrived messages so clicking one
           // immediately after receipt doesn't require a live IMAP fetch.

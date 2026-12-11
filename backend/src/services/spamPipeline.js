@@ -54,6 +54,8 @@ const round = (n, places = 3) => Math.round(n * 10 ** places) / 10 ** places;
  *   @param {boolean} [opts.deferAutoMove=false] — tag only: compute the verdict and
  *     record whether a move was warranted, but never move. Set by the backfill path,
  *     which classifies a whole mailbox at once (see the auto-move note below).
+ *   @param {Function} [opts.onVerdict] — called with the verdict once it is stored, before any
+ *     auto-move, so a notification waiting on it is not held up by the move.
  *   @param {Object} [opts.imap] — injected imapManager facade for the
  *     auto-move: moveMessage(account, uid, fromFolder, toFolder),
  *     _guardMoveUid(accountId, folder, uid), _unguardMoveUid(...),
@@ -181,6 +183,7 @@ export async function classifyAndTagMessage(messageId, opts = {}) {
      WHERE id = $4`,
     [verdict, mlProbability ?? rules.score, JSON.stringify(details), messageId],
   );
+  opts.onVerdict?.(verdict);
 
   let moved = false;
   if (shouldMove && opts.imap) {

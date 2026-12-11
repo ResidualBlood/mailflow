@@ -5,12 +5,14 @@ import { notifyWebhook } from './webhooks.js';
 import { notifyTelegram, notifyTelegramJunk } from './telegram.js';
 
 // Called only for alert-eligible INBOX arrivals. Delivery never blocks mail sync.
-export function notifyNewMail({ userId, accountName, alertMessages, alertCount }) {
+// spamVerdicts: message id -> promise of the antispam verdict of that message, for those still
+// being classified; Telegram leaves mail judged spam to the junk destination.
+export function notifyNewMail({ userId, accountName, alertMessages, alertCount, spamVerdicts }) {
   const latest = alertMessages[alertMessages.length - 1];
   // Each channel starts independently; webhook failures must never delay Web Push.
   notifyWebhook({ userId, accountName, count: alertCount, latest })
     .catch(() => console.warn('Webhook notification unavailable'));
-  notifyTelegram({ userId, accountName, alertMessages, routes: alertMessages.map(notifyRoutesOf) })
+  notifyTelegram({ userId, accountName, alertMessages, routes: alertMessages.map(notifyRoutesOf), spamVerdicts })
     .catch(err => console.warn('Telegram notification error:', err.message));
   const basePayload = newMailPushPayload(alertMessages, alertCount);
   // Try to include the total unread count for the home screen badge.

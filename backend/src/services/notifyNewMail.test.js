@@ -89,6 +89,12 @@ describe('new mail Telegram', () => {
       routes: [[{ destinationId: 'dest-vip', aiActionId: 'act-1', label: 'VIP' }], []],
     });
   });
+  it('hands Telegram the spam verdicts still being worked out', async () => {
+    const spamVerdicts = new Map([['m', Promise.resolve('spam')]]);
+    notifyNewMail({ userId: 'u', accountName: 'Work', alertMessages: [{ id: 'm', subject: 'Hi' }], alertCount: 1, spamVerdicts });
+    await settle();
+    expect(notifyTelegram.mock.calls[0][0].spamVerdicts).toBe(spamVerdicts);
+  });
   it('contains Telegram errors without delaying the other channels', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     notifyTelegram.mockRejectedValue(new Error('database unavailable'));

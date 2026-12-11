@@ -22,7 +22,7 @@ import { ImapManager } from './imapManager.js';
 import { query } from './db.js';
 import { parseMessage } from './messageParser.js';
 import { classifyAndTagMessage } from './spamPipeline.js';
-import { notifyJunkMail } from './notifyNewMail.js';
+import { notifyJunkMail, notifyNewMail } from './notifyNewMail.js';
 
 const account = { id: 'acct-junk', user_id: 'u1', name: 'Gmail', imap_host: 'imap.gmail.com', email_address: 'me@example.test', antispam_enabled: true, folder_mappings: {} };
 
@@ -144,5 +144,28 @@ describe('Inbox mail MailFlow judges spam', () => {
     await new Promise(resolve => setImmediate(resolve));
     expect(junkCalls()).toEqual([{ source: 'verdict', uids: [12] }]);
     expect(notifyJunkMail.mock.calls[0][0].messages[0]).toMatchObject({ id: 'row-12', accountId: 'acct-junk', messageId: '<m12@x>' });
+  });
+
+  it('hands the notification each new message\'s verdict as soon as it is stored, before any auto-move ends', async () => {
+    classifyAndTagMessage.mockImplementation((id, opts) => {
+      opts.onVerdict?.(id === 'row-12' ? 'spam' : 'ham');
+      return new Promise(() => {});
+    });
+    const { mgr, client } = arrange({ folder: 'INBOX', serverUids: [8, 11, 12], cachedUids: [8] });
+    await mgr.syncMessages(account, client, 'INBOX', 50, false, true);
+    expect(notifyNewMail).toHaveBeenCalledTimes(1);
+    const { alertMessages, spamVerdicts } = notifyNewMail.mock.calls[0][0];
+    expect(alertMessages.map(m => m.id)).toEqual(['row-11', 'row-12']);
+    expect(await spamVerdicts.get('row-12')).toBe('spam');
+    expect(await spamVerdicts.get('row-11')).toBe('ham');
+  });
+
+  it('settles a verdict that cannot be had as unknown', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    classifyAndTagMessage.mockRejectedValue(new Error('model unavailable'));
+    const { mgr, client } = arrange({ folder: 'INBOX', serverUids: [8, 11], cachedUids: [8] });
+    await mgr.syncMessages(account, client, 'INBOX', 50, false, true);
+    expect(await notifyNewMail.mock.calls[0][0].spamVerdicts.get('row-11')).toBeNull();
+    warn.mockRestore();
   });
 });

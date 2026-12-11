@@ -667,14 +667,33 @@ export function clearTelegramAnnouncements() {
   announced.clear();
 }
 
+const SPAM_VERDICT_WAIT_MS = 5000;
+
+// With a junk destination, Inbox mail MailFlow judges spam goes there (notifyTelegramJunk) and
+// not out as ordinary mail, its code included. A verdict not stored within the wait counts as
+// not spam, so mail is never held back on a classifier that is slow or failing.
+async function withoutSpam(userId, destinations, alertMessages, routes, spamVerdicts) {
+  const pending = alertMessages.map(m => spamVerdicts?.get(m.id));
+  if (!pending.some(Boolean) || !usable(destinations.find(d => d.receives_junk))) return { alertMessages, routes };
+  const { value: verdicts, error } = await settleWithin(Promise.all(pending), SPAM_VERDICT_WAIT_MS);
+  if (error) {
+    console.warn(`Telegram notification for user ${userId} sent without waiting longer for the spam verdict: ${error.message}`);
+    return { alertMessages, routes };
+  }
+  const keep = verdicts.map(v => v !== 'spam');
+  return { alertMessages: alertMessages.filter((_, i) => keep[i]), routes: alertMessages.map((_, i) => routes[i]).filter((_, i) => keep[i]) };
+}
+
 // alertMessages are the arrivals that already passed the inbox rules' notification settings, the
 // same set Web Push and the webhook announce; routes[i] are the notify rule settings that matched
 // alertMessages[i], in rule order. Every message goes out on its own: the notification first, from
 // what is stored and whatever part of the body arrives in time, and AI results after it.
-export async function notifyTelegram({ userId, accountName, alertMessages, routes = [] }) {
+export async function notifyTelegram({ userId, accountName, alertMessages: arrivals, routes: arrivalRoutes = [], spamVerdicts }) {
   const started = Date.now();
   const deadline = started + DELIVERY_BUDGET_MS;
   const destinations = await userDestinations(userId);
+  const { alertMessages, routes } = await withoutSpam(userId, destinations, arrivals, arrivalRoutes, spamVerdicts);
+  if (!alertMessages.length) return { skipped: 'spam' };
   const { plans, chats, codeTarget } = plan(userId, destinations, alertMessages, routes);
   if (!plans.size && !codeTarget) return { skipped: 'disabled' };
   const language = destinations[0].language || 'en';

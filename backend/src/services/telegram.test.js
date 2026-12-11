@@ -840,7 +840,7 @@ describe('verification code destination', () => {
     expect(fallback).toEqual([expect.objectContaining({ chat_id: GROUP, text: expect.stringContaining('<code>482913</code>') })]);
     expect(messagesSent().filter(b => b.message_thread_id === 9)).toHaveLength(1);
     expect(edits()).toEqual([expect.objectContaining({ chat_id: GROUP, text: expect.stringContaining('<i>Alice asks for the Q3 numbers by Friday.</i>') })]);
-    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('sending it to the default destination instead'));
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('sending it where it was routed instead'));
   });
   it('sends that mail to the default once when the code destination is disabled before it goes out', async () => {
     dests = [destination({ chat_id: GROUP }), codes()];
@@ -862,12 +862,57 @@ describe('verification code destination', () => {
     await result;
     expect(messagesSent().map(b => b.message_thread_id)).toEqual([9, 9]);
   });
-  it('sends mail with a code that a rule routes both to the rule\'s topic and to the code topic', async () => {
-    dests = [destination({ chat_id: GROUP }), codes(), destination({ id: VIP, name: 'Work', is_default: false, chat_id: GROUP, message_thread_id: '5' })];
-    await send([mail], [[{ destinationId: VIP, label: 'Work' }]]);
-    const topics = messagesSent().map(b => b.message_thread_id ?? null).sort();
-    expect(topics).toEqual([5, 9]);
-    expect(messagesSent().every(b => b.text.includes('<code>482913</code>'))).toBe(true);
+  describe('mail a rule routes elsewhere', () => {
+    const work = () => destination({ id: VIP, name: 'Work', is_default: false, chat_id: GROUP, message_thread_id: '5', revision: 'rev-work' });
+    const action = { id: 'act-research', label: 'Research note', prompt: 'Explain' };
+    beforeEach(() => { dests = [destination({ chat_id: GROUP }), codes(), work()]; });
+
+    it('sends mail with a code only to the code topic, once, headed by the rule\'s label', async () => {
+      await send([mail], [[{ destinationId: VIP, label: '公司' }]]);
+      expect(messagesSent()).toHaveLength(1);
+      expect(messagesSent()[0]).toMatchObject({ chat_id: GROUP, message_thread_id: 9 });
+      expect(messagesSent()[0].text.split('\n')[0]).toBe('🏷 <b>公司</b>');
+      expect(messagesSent()[0].text).toContain('<code>482913</code>');
+    });
+    it('follows the rule\'s AI: an AI action replies in the code topic', async () => {
+      prefs.ai_actions = [action];
+      counting();
+      completeText.mockResolvedValue('A research note.');
+      await send([mail], [[{ destinationId: VIP, label: '研报', ai: 'on', aiActionId: action.id }]]);
+      const sent = messagesSent();
+      expect(sent.map(b => b.message_thread_id)).toEqual([9, 9]);
+      expect(sent[0].text.split('\n')[0]).toBe('🏷 <b>研报</b>');
+      expect(sent[1]).toMatchObject({ reply_parameters: { message_id: 1 } });
+      expect(sent[1].text).toContain('A research note.');
+    });
+    it('sends it to the rule\'s topic once instead when the code topic refuses it for good', async () => {
+      fetchMock.mockImplementation(async (url, init) => (JSON.parse(init.body).message_thread_id === 9
+        ? fail(400, { description: 'Bad Request: message thread not found' }) : ok()));
+      await send([mail], [[{ destinationId: VIP, label: '公司' }]]);
+      expect(messagesSent().map(b => b.message_thread_id ?? null)).toEqual([9, 5]);
+      expect(messagesSent()[1].text.split('\n')[0]).toBe('🏷 <b>公司</b>');
+      expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('sending it where it was routed instead'));
+    });
+    it('keeps waiting out a 429 on the code topic instead of sending it to the rule\'s topic', async () => {
+      vi.useFakeTimers();
+      getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
+      fetchMock.mockResolvedValueOnce(fail(429, { parameters: { retry_after: 60 } }));
+      const result = send([mail], [[{ destinationId: VIP, label: '公司' }]]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await result;
+      expect(messagesSent().map(b => b.message_thread_id)).toEqual([9, 9]);
+    });
+    it('sends it to the rule\'s topic as before while there is no code destination', async () => {
+      dests = [destination({ chat_id: GROUP }), work()];
+      await send([mail], [[{ destinationId: VIP, label: '公司' }]]);
+      expect(messagesSent()).toEqual([expect.objectContaining({ message_thread_id: 5, text: expect.stringContaining('<code>482913</code>') })]);
+    });
+    it('sends mail without a code to the rule\'s topic as before', async () => {
+      await send([newsletter], [[{ destinationId: VIP, label: '公司' }]]);
+      expect(messagesSent()).toEqual([expect.objectContaining({ message_thread_id: 5, text: expect.stringContaining('Weekly digest') })]);
+    });
   });
   it('sends mail with a code to the default as before while there is no code destination', async () => {
     dests = [destination({ chat_id: GROUP })];
@@ -972,14 +1017,35 @@ describe('junk destination', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('also sends a code from Junk to the code destination, marked as from Junk, ahead of the queue', async () => {
+  it('sends a code from Junk only to the code destination, marked as from Junk, with the phishing warning', async () => {
     dests = [destination(), codes(), junk()];
     await junkMail([codeMail]);
-    const codeBody = sentTo(TOKEN).find(b => b.chat_id === '-100999');
+    expect(junkSends()).toHaveLength(0);
+    expect(messagesSent()).toHaveLength(1);
+    const [codeBody] = messagesSent();
+    expect(codeBody.chat_id).toBe('-100999');
     expect(codeBody.text.split('\n')[0]).toBe('🏷 <b>来自垃圾箱</b>');
     expect(codeBody.text).toContain('<code>731904</code>');
-    expect(junkSends()[0].text).toContain('<code>731904</code>');
-    expect(messagesSent()).toHaveLength(2);
+    expect(codeBody.text).toContain('⚠️ 来自垃圾箱，可能是钓鱼，核对发件人后再用');
+  });
+
+  it('sends a code from Junk to the junk destination once instead when the code destination refuses it for good', async () => {
+    dests = [destination(), codes(), junk()];
+    fetchMock.mockImplementation(async url => (url.includes(TOKEN) ? fail(400, { description: 'Bad Request: chat not found' }) : ok()));
+    await junkMail([codeMail]);
+    expect(junkSends()).toEqual([expect.objectContaining({ text: expect.stringContaining('<code>731904</code>') })]);
+    expect(junkSends()[0].text).toContain('⚠️ 来自垃圾箱，可能是钓鱼');
+  });
+
+  it('keeps waiting out a 429 on the code destination instead of sending a code from Junk to the junk destination', async () => {
+    vi.useFakeTimers();
+    dests = [destination(), codes(), junk()];
+    fetchMock.mockResolvedValueOnce(fail(429, { parameters: { retry_after: 60 } }));
+    const result = junkMail([codeMail]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await result;
+    expect(junkSends()).toHaveLength(0);
+    expect(sentTo(TOKEN).map(b => b.chat_id)).toEqual(['-100999', '-100999']);
   });
 
   it('warns that a code from Junk or judged spam may be phishing, in the user\'s language', async () => {
@@ -987,8 +1053,8 @@ describe('junk destination', () => {
     await junkMail([codeMail, spam]);
     const warning = '⚠️ 来自垃圾箱，可能是钓鱼，核对发件人后再用';
     expect(sentTo(TOKEN).find(b => b.chat_id === '-100999').text).toContain(warning);
-    expect(junkSends().find(b => b.text.includes('Sign in')).text).toContain(warning);
-    expect(junkSends().find(b => b.text.includes('You won')).text).not.toContain('⚠️');
+    expect(junkSends().map(b => b.text)).toEqual([expect.stringContaining('You won')]);
+    expect(junkSends()[0].text).not.toContain('⚠️');
     clearTelegramAnnouncements();
     fetchMock.mockClear();
     prefs = { language: 'en', ai_actions: null };
@@ -1000,10 +1066,10 @@ describe('junk destination', () => {
     dests = [destination(), codes(), junk()];
     await junkMail([codeMail], 'verdict');
     await junkMail([codeMail], 'verdict');
-    expect(junkSends()).toHaveLength(1);
+    expect(junkSends()).toHaveLength(0);
     expect(sentTo(TOKEN).filter(b => b.chat_id === '-100999')).toHaveLength(1);
     await junkMail([{ ...codeMail, id: 'j3', uid: 8, snippet: 'Your verification code is 158291.' }], 'verdict');
-    expect(junkSends()).toHaveLength(2);
+    expect(junkSends()).toHaveLength(0);
     expect(sentTo(TOKEN).filter(b => b.chat_id === '-100999').map(b => b.text))
       .toEqual([expect.stringContaining('731904'), expect.stringContaining('158291')]);
   });
@@ -1040,7 +1106,7 @@ describe('junk destination', () => {
     expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('no longer the junk destination'));
   });
 
-  it('drops a queued code copy once its destination is no longer the code destination', async () => {
+  it('drops a queued code message once its destination is no longer the code destination, and sends it to the junk destination instead', async () => {
     const codeRow = codes();
     dests = [destination(), codeRow, junk()];
     const gate = pending();
@@ -1048,12 +1114,13 @@ describe('junk destination', () => {
     const head = sendTelegram(TOKEN, { chat_id: '-100999', text: 'queue head' });
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     const queued = junkMail([codeMail]);
-    await vi.waitFor(() => expect(junkSends()).toHaveLength(1));
+    await vi.waitFor(() => expect(query.mock.calls.some(([sql]) => sql.includes('FROM messages'))).toBe(true));
     codeRow.receives_codes = false;
     gate.release(ok());
     await Promise.all([head, queued]);
     expect(sentTo(TOKEN)).toHaveLength(1);
     expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('no longer the code destination'));
+    expect(junkSends()).toEqual([expect.objectContaining({ text: expect.stringContaining('<code>731904</code>') })]);
   });
 
   it('does not send a code to the code destination twice when the Inbox notification already did', async () => {
@@ -1083,7 +1150,7 @@ describe('junk destination', () => {
       expect(sentTo(TOKEN).filter(b => b.chat_id === '-100999')).toHaveLength(0);
       await junkMail([codeMail], 'verdict');
       expect(sentTo(TOKEN).filter(b => b.chat_id === '-100999')).toEqual([expect.objectContaining({ text: expect.stringContaining('<code>731904</code>') })]);
-      expect(junkSends()).toHaveLength(1);
+      expect(junkSends()).toHaveLength(0);
     });
 
     it('keeps the ordinary notification while no junk destination is chosen', async () => {

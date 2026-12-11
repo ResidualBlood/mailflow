@@ -467,6 +467,9 @@ async function sendParts({ row, token }, text, { parseMode, split = true, langua
   return { sent };
 }
 
+// Refused (a 4xx other than 429, which waits in the queue) or dropped before sending: retrying cannot help.
+const refusedForGood = ({ sent, cancelled, status }) => !sent.length && (!!cancelled || (status >= 400 && status < 500));
+
 function settleWithin(promise, ms) {
   let timer;
   const timeout = new Promise(resolve => { timer = setTimeout(() => resolve({ error: new Error('timed out') }), ms); });
@@ -582,11 +585,8 @@ const aiMode = route => (route.ai === 'on' || route.ai === 'off' ? route.ai : 'g
 // Each message goes once to every chat or topic its notify rules name, a rule without one meaning
 // the default destination; mail no rule routed goes to the default. A destination a rule names that
 // no longer exists is skipped, never replaced by the default. Where two rules send a message
-// to the same chat and topic, the first rule's settings apply.
-//
-// Mail that would go only to the default, while a code destination elsewhere is in use, is held
-// for the code destination when it turns out to have a code (codeOnly): it then goes there alone,
-// with the default's settings, instead of to both.
+// to the same chat and topic, the first rule's settings apply. routed[i] lists where message i
+// goes, in rule order.
 function plan(userId, destinations, alertMessages, routes) {
   const targets = new Map();
   const target = row => {
@@ -605,14 +605,9 @@ function plan(userId, destinations, alertMessages, routes) {
   const fallback = destinations.find(d => d.is_default);
   const plans = new Map();
   const chats = alertMessages.map(() => new Set());
-  const codeRow = destinations.find(d => d.receives_codes);
-  const codeTarget = codeRow ? target(codeRow) : null;
-  const fallbackTarget = fallback && target(fallback);
-  const codeOnly = !!(codeTarget && fallbackTarget && chatKey(fallback) !== chatKey(codeRow));
+  const routed = alertMessages.map(() => []);
   alertMessages.forEach((message, index) => {
-    const list = routes[index]?.length ? routes[index] : [{}];
-    const viaCode = codeOnly && !list.some(route => route.destinationId);
-    for (const route of list) {
+    for (const route of routes[index]?.length ? routes[index] : [{}]) {
       const row = route.destinationId ? byId.get(String(route.destinationId).toLowerCase()) : fallback;
       if (route.destinationId && !row) {
         console.warn(`Telegram destination ${route.destinationId} named by a notify rule no longer exists; skipping it`);
@@ -622,10 +617,13 @@ function plan(userId, destinations, alertMessages, routes) {
       if (!ok || chats[index].has(chatKey(row))) continue;
       chats[index].add(chatKey(row));
       if (!plans.has(row.id)) plans.set(row.id, { target: ok, items: [] });
-      plans.get(row.id).items.push({ index, route, ...(viaCode ? { codeOnly: true } : {}) });
+      const item = { index, route };
+      plans.get(row.id).items.push(item);
+      routed[index].push({ target: ok, item });
     }
   });
-  return { plans, chats, codeTarget };
+  const codeRow = destinations.find(d => d.receives_codes);
+  return { plans, routed, codeTarget: codeRow ? target(codeRow) : null };
 }
 
 const ROLES = { junk: 'receives_junk', code: 'receives_codes' };
@@ -748,7 +746,7 @@ export async function notifyTelegram({ userId, accountName, alertMessages, route
 
 async function deliverNewMail({ userId, accountName, started, destinations, junkOn, alertMessages, routes }) {
   const deadline = started + DELIVERY_BUDGET_MS;
-  const { plans, chats, codeTarget } = plan(userId, destinations, alertMessages, routes);
+  const { plans, routed, codeTarget } = plan(userId, destinations, alertMessages, routes);
   if (!plans.size && !codeTarget) return { skipped: 'disabled' };
   const language = destinations[0].language || 'en';
   const aiActions = Array.isArray(destinations[0].ai_actions) ? destinations[0].ai_actions : [];
@@ -819,7 +817,7 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
     return { replies: reply.sent, ...(reply.error ? { replyError: reply.error } : {}) };
   };
 
-  const deliverOne = async (target, item, { aiFollowUp = true, reportRefusal = false } = {}) => {
+  const deliverOne = async (target, item, { reportRefusal = false } = {}) => {
     const { row } = target;
     const message = alertMessages[item.index];
     const content = await contentOf(item.index);
@@ -833,26 +831,25 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
     if (error) console.warn(`Telegram notification for message ${message.id} to destination ${row.id} failed for user ${userId} after ${elapsed} ms: ${error}`);
     else console.info(`Telegram notification for message ${message.id} reached destination ${row.id} after ${elapsed} ms`);
     const recorded = cancelled ? null : recordDelivery(row.id, row.revision, error || null);
-    if (junkOn && content.code && sent.length && codeTarget && chatKey(row) === chatKey(codeTarget.row)) recordAnnouncement('code', userId, message);
     const result = { destinationId: row.id, messageId: message.id, sent, ...(error ? { error } : {}) };
-    // Refused (a 4xx other than 429, which waits in the queue) or dropped before sending: retrying cannot help.
-    if (reportRefusal && !sent.length && (cancelled || (status >= 400 && status < 500))) {
+    if (reportRefusal && refusedForGood({ sent, cancelled, status })) {
       await recorded;
       return { ...result, refused: true };
     }
-    const ai = sent.length && aiFollowUp ? await followUp(target, item, content, fields, sent) : {};
+    const ai = sent.length ? await followUp(target, item, content, fields, sent) : {};
     await recorded;
     return { ...result, ...ai };
   };
 
   // Above a destination's message limit, mail without a code that is not among the latest is
-  // counted in one message instead; mail with a code always goes out on its own.
+  // counted in one message instead; mail with a code always goes out on its own, and only to the
+  // code destination while there is one.
   const deliverDestination = async ({ target, items }) => {
     const limit = target.row.batch_limit;
     const latest = items.slice(-limit);
     const older = items.slice(0, Math.max(0, items.length - limit));
-    const sends = latest.map(async item => (item.codeOnly && (await contentOf(item.index)).code ? null : deliverOne(target, item)));
-    sends.push(...older.map(async item => ((await contentOf(item.index)).code && !item.codeOnly ? deliverOne(target, item) : null)));
+    const sends = latest.map(async item => (codeTarget && (await contentOf(item.index)).code ? null : deliverOne(target, item)));
+    sends.push(...older.map(async item => ((await contentOf(item.index)).code && !codeTarget ? deliverOne(target, item) : null)));
     sends.push((async () => {
       const contents = await Promise.all(items.map(item => contentOf(item.index)));
       if (!older.some(item => !contents[items.indexOf(item)].code)) return null;
@@ -865,21 +862,20 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
     return (await Promise.all(sends)).filter(Boolean);
   };
 
-  // A copy of mail that also goes elsewhere carries no AI; mail held from the default carries the
-  // default's label and AI, so nothing is lost by not sending it there. Should the code destination
-  // refuse it for good, it goes to the default after all.
-  const heldFromDefault = new Map();
-  for (const { target, items } of plans.values()) for (const item of items) if (item.codeOnly) heldFromDefault.set(item.index, { item, target });
+  // Mail with a code goes only to the code destination, with the label and AI of where it was
+  // routed (the entry for the code topic itself first, else the first rule's), or with neither when
+  // nothing routed it. Should the code destination refuse it for good, it goes where it was routed.
   const deliverCode = async index => {
-    const held = heldFromDefault.get(index);
-    if (!held) return deliverOne(codeTarget, { index, route: { ai: 'off' } }, { aiFollowUp: false });
-    const { refused, ...result } = await deliverOne(codeTarget, held.item, { reportRefusal: true });
-    if (!refused) return result;
-    console.warn(`Telegram notification for message ${alertMessages[index].id} could not go to code destination ${codeTarget.row.id}; sending it to the default destination instead`);
-    return [result, await deliverOne(held.target, held.item)];
+    const codeChat = chatKey(codeTarget.row);
+    const others = routed[index].filter(r => chatKey(r.target.row) !== codeChat);
+    const item = (routed[index].find(r => chatKey(r.target.row) === codeChat) || others[0])?.item || { index, route: { ai: 'off' } };
+    const { refused, ...result } = await deliverOne(codeTarget, item, { reportRefusal: true });
+    if (!refused || !others.length) return result;
+    console.warn(`Telegram notification for message ${alertMessages[index].id} could not go to code destination ${codeTarget.row.id}; sending it where it was routed instead`);
+    return [result, ...await Promise.all(others.map(r => deliverOne(r.target, r.item)))];
   };
   const codeDeliveries = codeTarget ? alertMessages.map(async (_, index) => {
-    if (chats[index].has(chatKey(codeTarget.row)) || !(await contentOf(index)).code) return null;
+    if (!(await contentOf(index)).code) return null;
     if (!junkOn) return deliverCode(index);
     const claim = claimAnnouncement('code', userId, alertMessages[index]);
     if (!claim) return null;
@@ -899,8 +895,10 @@ const JUNK_EXCERPT_MAX = 300;
 
 // Mail that reached Junk (source 'folder') or that MailFlow judged spam (source 'verdict'), sent
 // to the destination chosen for it, without AI: the source, sender, subject and a short excerpt.
-// A code found in it also goes to the code destination, first in that bot's queue. With no junk
-// destination nothing is sent, not even the code.
+// Mail with a code goes instead to the code destination alone, first in that bot's queue, marked
+// with its source and a phishing warning; to the junk destination only when the code destination
+// refuses it for good or already announced it. With no junk destination nothing is sent, not even
+// the code.
 export async function notifyTelegramJunk({ userId, accountName, source, messages }) {
   const started = Date.now();
   const deadline = started + DELIVERY_BUDGET_MS;
@@ -941,14 +939,15 @@ export async function notifyTelegramJunk({ userId, accountName, source, messages
 
     const deliver = async ({ row, token }, message, content, fieldLabel, role) => {
       const sender = message.fromName && message.fromEmail ? `${message.fromName} <${message.fromEmail}>` : message.fromName || message.fromEmail || '';
-      const { sent, error, cancelled } = await sendParts({ row, token }, telegramMessage({
+      const { sent, error, cancelled, status } = await sendParts({ row, token }, telegramMessage({
         label: fieldLabel, account: accountName, sender, subject: message.subject,
         excerpt: content.snippet || content.text, excerptLength: Math.min(row.excerpt_length, JUNK_EXCERPT_MAX), code: content.code, warning,
       }), { parseMode: 'HTML', split: row.split_long, language, urgent: !!content.code, check: stillCurrent(userId, row, role) });
       if (error) console.warn(`Telegram junk notification for message ${message.id} to destination ${row.id} failed for user ${userId} after ${Date.now() - started} ms: ${error}`);
       else console.info(`Telegram junk notification for message ${message.id} reached destination ${row.id} after ${Date.now() - started} ms`);
       if (!cancelled) await recordDelivery(row.id, row.revision, error || null);
-      return { destinationId: row.id, messageId: message.id, sent, ...(error ? { error } : {}) };
+      const result = { destinationId: row.id, messageId: message.id, sent, ...(error ? { error } : {}) };
+      return role === 'code' && refusedForGood({ sent, cancelled, status }) ? { ...result, refused: true } : result;
     };
 
     // As for new mail: above the destination's message limit, older mail without a code is counted.
@@ -956,19 +955,25 @@ export async function notifyTelegramJunk({ userId, accountName, source, messages
     const results = await Promise.all(fresh.map(async (message, index) => {
       const content = await contents[index];
       if (!content.code && index < fresh.length - limit) return [];
-      const sends = [deliver(junkTarget, message, content, label, 'junk').then(result => {
+      const toJunk = () => deliver(junkTarget, message, content, label, 'junk').then(result => {
         freshClaims[index](result.sent.length > 0);
         if (content.code && codeInJunkChat && result.sent.length) recordAnnouncement('code', userId, message);
         return result;
-      })];
+      });
       const codeClaim = content.code && codeTarget ? claimAnnouncement('code', userId, message) : null;
-      if (codeClaim) {
-        sends.push(deliver(codeTarget, message, content, codeLabel, 'code').then(result => {
-          codeClaim(result.sent.length > 0);
-          return result;
-        }).finally(() => codeClaim(false)));
+      if (!codeClaim) return [await toJunk()];
+      try {
+        const { refused, ...result } = await deliver(codeTarget, message, content, codeLabel, 'code');
+        codeClaim(result.sent.length > 0);
+        if (!refused) {
+          freshClaims[index](result.sent.length > 0);
+          return [result];
+        }
+        console.warn(`Telegram junk notification for message ${message.id} could not go to code destination ${codeTarget.row.id}; sending it to the junk destination instead`);
+        return [result, await toJunk()];
+      } finally {
+        codeClaim(false);
       }
-      return Promise.all(sends);
     }));
     const deliveries = results.flat();
     const counted = (await Promise.all(contents)).map((c, index) => (!c.code && index < fresh.length - limit ? index : -1)).filter(i => i >= 0);

@@ -831,6 +831,37 @@ describe('verification code destination', () => {
     expect(edits()[0].text).toContain('<blockquote>Your verification code is 482913.');
     expect(completeText).toHaveBeenCalledTimes(1);
   });
+  it('sends that mail to the default once, with a warning, when the code topic refuses it for good', async () => {
+    dests = [destination({ chat_id: GROUP }), codes()];
+    fetchMock.mockImplementation(async (url, init) => (JSON.parse(init.body).message_thread_id === 9
+      ? fail(400, { description: 'Bad Request: message thread not found' }) : ok()));
+    await send([mail]);
+    const fallback = messagesSent().filter(b => b.message_thread_id === undefined);
+    expect(fallback).toEqual([expect.objectContaining({ chat_id: GROUP, text: expect.stringContaining('<code>482913</code>') })]);
+    expect(messagesSent().filter(b => b.message_thread_id === 9)).toHaveLength(1);
+    expect(edits()).toEqual([expect.objectContaining({ chat_id: GROUP, text: expect.stringContaining('<i>Alice asks for the Q3 numbers by Friday.</i>') })]);
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('sending it to the default destination instead'));
+  });
+  it('sends that mail to the default once when the code destination is disabled before it goes out', async () => {
+    dests = [destination({ chat_id: GROUP }), codes()];
+    const base = query.getMockImplementation();
+    query.mockImplementation(async (sql, params) => (sql.includes('FROM telegram_destinations WHERE id = $1') && params[0] === CODES ? { rows: [] } : base(sql, params)));
+    await send([mail]);
+    expect(messagesSent()).toEqual([expect.objectContaining({ chat_id: GROUP, text: expect.stringContaining('<code>482913</code>') })]);
+    expect(messagesSent()[0]).not.toHaveProperty('message_thread_id');
+  });
+  it('keeps waiting out a 429 on the code topic instead of sending that mail to the default', async () => {
+    vi.useFakeTimers();
+    dests = [destination({ chat_id: GROUP }), codes()];
+    getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
+    fetchMock.mockResolvedValueOnce(fail(429, { parameters: { retry_after: 60 } }));
+    const result = send([mail]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await result;
+    expect(messagesSent().map(b => b.message_thread_id)).toEqual([9, 9]);
+  });
   it('sends mail with a code that a rule routes both to the rule\'s topic and to the code topic', async () => {
     dests = [destination({ chat_id: GROUP }), codes(), destination({ id: VIP, name: 'Work', is_default: false, chat_id: GROUP, message_thread_id: '5' })];
     await send([mail], [[{ destinationId: VIP, label: 'Work' }]]);

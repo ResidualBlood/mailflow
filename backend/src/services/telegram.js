@@ -186,7 +186,7 @@ async function callTelegram(token, method, payload) {
   const error = `Telegram returned HTTP ${response.status}${data?.description ? `: ${flat(redactTokens(data.description), 200)}` : ''}`;
   if (response.status === 429) return { error, retryAfter: Math.max(1, Number(data?.parameters?.retry_after) || 1) * 1000 };
   if (response.status >= 500) return { error, retry: true };
-  return { error };
+  return { error, status: response.status };
 }
 
 // One queue per bot: Telegram's flood limits are per bot, so a retry_after holds every chat and
@@ -222,7 +222,7 @@ async function drain(token, queue) {
         queue.pausedUntil = Date.now() + 1000 * job.attempt;
         queue.jobs.unshift(job);
       } else {
-        job.reject(new Error(outcome.error));
+        job.reject(Object.assign(new Error(outcome.error), outcome.status ? { status: outcome.status } : {}));
       }
     }
   } finally {
@@ -461,7 +461,7 @@ async function sendParts({ row, token }, text, { parseMode, split = true, langua
         ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
       }, { urgent, check }));
     } catch (err) {
-      return { sent, error: err.message, ...(err.cancelled ? { cancelled: true } : {}) };
+      return { sent, error: err.message, ...(err.cancelled ? { cancelled: true } : {}), ...(err.status ? { status: err.status } : {}) };
     }
   }
   return { sent };
@@ -819,7 +819,7 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
     return { replies: reply.sent, ...(reply.error ? { replyError: reply.error } : {}) };
   };
 
-  const deliverOne = async (target, item, { aiFollowUp = true } = {}) => {
+  const deliverOne = async (target, item, { aiFollowUp = true, reportRefusal = false } = {}) => {
     const { row } = target;
     const message = alertMessages[item.index];
     const content = await contentOf(item.index);
@@ -827,7 +827,7 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
       label: item.route.label, account: accountName, sender: senders[item.index], subject: message.subject,
       excerpt: content.snippet || content.text, excerptLength: row.excerpt_length, code: content.code,
     };
-    const { sent, error, cancelled } = await sendParts(target, telegramMessage(fields),
+    const { sent, error, cancelled, status } = await sendParts(target, telegramMessage(fields),
       { parseMode: 'HTML', split: row.split_long, language, urgent: !!content.code, check: stillCurrent(userId, row) });
     const elapsed = Date.now() - started;
     if (error) console.warn(`Telegram notification for message ${message.id} to destination ${row.id} failed for user ${userId} after ${elapsed} ms: ${error}`);
@@ -835,6 +835,11 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
     const recorded = cancelled ? null : recordDelivery(row.id, row.revision, error || null);
     if (junkOn && content.code && sent.length && codeTarget && chatKey(row) === chatKey(codeTarget.row)) recordAnnouncement('code', userId, message);
     const result = { destinationId: row.id, messageId: message.id, sent, ...(error ? { error } : {}) };
+    // Refused (a 4xx other than 429, which waits in the queue) or dropped before sending: retrying cannot help.
+    if (reportRefusal && !sent.length && (cancelled || (status >= 400 && status < 500))) {
+      await recorded;
+      return { ...result, refused: true };
+    }
     const ai = sent.length && aiFollowUp ? await followUp(target, item, content, fields, sent) : {};
     await recorded;
     return { ...result, ...ai };
@@ -861,22 +866,29 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
   };
 
   // A copy of mail that also goes elsewhere carries no AI; mail held from the default carries the
-  // default's label and AI, so nothing is lost by not sending it there.
+  // default's label and AI, so nothing is lost by not sending it there. Should the code destination
+  // refuse it for good, it goes to the default after all.
   const heldFromDefault = new Map();
-  for (const { items } of plans.values()) for (const item of items) if (item.codeOnly) heldFromDefault.set(item.index, item);
+  for (const { target, items } of plans.values()) for (const item of items) if (item.codeOnly) heldFromDefault.set(item.index, { item, target });
+  const deliverCode = async index => {
+    const held = heldFromDefault.get(index);
+    if (!held) return deliverOne(codeTarget, { index, route: { ai: 'off' } }, { aiFollowUp: false });
+    const { refused, ...result } = await deliverOne(codeTarget, held.item, { reportRefusal: true });
+    if (!refused) return result;
+    console.warn(`Telegram notification for message ${alertMessages[index].id} could not go to code destination ${codeTarget.row.id}; sending it to the default destination instead`);
+    return [result, await deliverOne(held.target, held.item)];
+  };
   const codeDeliveries = codeTarget ? alertMessages.map(async (_, index) => {
     if (chats[index].has(chatKey(codeTarget.row)) || !(await contentOf(index)).code) return null;
-    const item = heldFromDefault.get(index) || { index, route: { ai: 'off' } };
-    const options = { aiFollowUp: heldFromDefault.has(index) };
-    if (!junkOn) return deliverOne(codeTarget, item, options);
+    if (!junkOn) return deliverCode(index);
     const claim = claimAnnouncement('code', userId, alertMessages[index]);
     if (!claim) return null;
     let result = null;
     try {
-      result = await deliverOne(codeTarget, item, options);
+      result = await deliverCode(index);
       return result;
     } finally {
-      claim(!!result?.sent.length);
+      claim(!![result].flat()[0]?.sent.length);
     }
   }) : [];
   const results = await Promise.all([...codeDeliveries, ...[...plans.values()].map(deliverDestination)]);

@@ -64,8 +64,9 @@ globalThis.fetch = async (url, init) => {
   if (url.endsWith('/test')) return failTest ? json({ error: failTest }, 502) : json({ sent: true });
   if (init.method === 'DELETE') { destinations = destinations.filter(d => d.id !== id); return new Response(null, { status: 204 }); }
   if (init.method === 'POST') {
-    const created = stored({ id: `new-${destinations.length}`, isDefault: !destinations.length, tokenConfigured: !!body.token, ...body });
+    const created = stored({ id: `new-${destinations.length}`, isDefault: !destinations.length, tokenConfigured: !!(body.token || body.botFrom), ...body });
     delete created.token;
+    delete created.botFrom;
     destinations = [...destinations, created];
     return json(created, 201);
   }
@@ -122,6 +123,35 @@ describe('Telegram destinations', () => {
     assert.match(saved.textContent, /telegram.default/);
     assert.equal(saved.querySelector('input[type=password]').value, '');
     assert.equal(saved.querySelector('input[type=password]').placeholder, 'webhooks.secretKept');
+  });
+
+  test('a new destination uses an existing bot unless a new token is chosen', async () => {
+    destinations = [stored()];
+    await mount();
+    await click(button('+ telegram.add'));
+    let form = card('new');
+    const source = input(form, 'telegram.botSource');
+    assert.deepEqual([...source.options].map(o => [o.value, o.textContent]), [[ID, 'telegram.botSourceReuse {"name":"Telegram"}'], ['', 'telegram.botSourceNew']]);
+    assert.equal(form.querySelector('input[type=password]'), null);
+    await setValue(input(form, 'telegram.name'), 'Research');
+    await setValue(input(form, 'telegram.chatId'), 'https://t.me/c/1234567890/15');
+    await click(button('common.save', form));
+    const write = calls.find(c => c.method === 'POST');
+    assert.equal(write.body.botFrom, ID);
+    assert.equal('token' in write.body, false);
+    assert.equal(write.body.threadId, 15);
+    await click(button('+ telegram.add'));
+    form = card('new');
+    Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value').set.call(input(form, 'telegram.botSource'), '');
+    await act(async () => { input(form, 'telegram.botSource').dispatchEvent(new dom.window.Event('change', { bubbles: true })); });
+    assert.ok(form.querySelector('input[type=password]'));
+    await setValue(input(form, 'telegram.name'), 'Other bot');
+    await setValue(form.querySelector('input[type=password]'), TOKEN);
+    await setValue(input(form, 'telegram.chatId'), '777');
+    await click(button('common.save', form));
+    const second = calls.filter(c => c.method === 'POST')[1].body;
+    assert.equal(second.token, TOKEN);
+    assert.equal('botFrom' in second, false);
   });
 
   test('fills chat and topic from a pasted topic link and saves only what changed', async () => {

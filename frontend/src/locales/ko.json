@@ -1830,10 +1830,10 @@
       "connecting": "시작 중…",
       "copyFailed": "코드를 복사할 수 없습니다.",
       "deviceExpires": "코드는 {{time}}에 만료됩니다.",
-      "autoSummary": "자동 요약",
+      "autoSummary": "알림의 AI 동작",
       "autoSummaryMaxTokens": "AI 동작 출력 한도(토큰)",
       "autoSummaryTimeout": "시간 한도(초)",
-      "autoSummaryHint": "받은편지함 규칙이 Telegram 알림을 위해 AI 동작을 실행할 때 적용됩니다. 한 줄 요약은 짧은 한도를 유지합니다. 요약이 시간 안에 끝나지 않으면 알림은 요약 없이 보내집니다."
+      "autoSummaryHint": "받은편지함 규칙이 Telegram 알림을 위해 AI 동작을 실행할 때 적용됩니다. 알림은 바로 보내고 분석은 나중에 답장으로 보냅니다. 시간 한도 안에 끝나지 않으면 답장으로 실패를 알립니다. 한 줄 요약은 자체의 짧은 한도를 유지합니다."
     },
     "aiActions": {
       "remove": "제거",
@@ -2653,7 +2653,8 @@
       "deleteDefault": "삭제하기 전에 다른 대상을 기본으로 설정하세요.",
       "notFound": "이 대상은 더 이상 없습니다. 페이지를 새로 고치세요.",
       "threadId": "주제 ID는 양의 정수로 입력하세요.",
-      "topicLink": "주제 링크가 아닙니다. https://t.me/c/<채팅>/<주제> 형식을 사용하세요."
+      "topicLink": "주제 링크가 아닙니다. https://t.me/c/<채팅>/<주제> 형식을 사용하세요.",
+      "botSource": "이 대상에는 함께 쓸 봇이 없습니다. 다른 대상을 고르거나 토큰을 입력하세요."
     },
     "name": "이름",
     "default": "기본",
@@ -2669,6 +2670,9 @@
     "threadIdHelp": "주제가 있는 그룹: 주제 링크(https://t.me/c/…/…)를 채팅 ID에 붙여 넣으면 두 칸이 모두 채워지며, 주제 ID를 직접 입력해도 됩니다. 기본 채팅으로 보내려면 비워 두세요.",
     "codeDestination": "인증 코드 대상",
     "codeDestinationNone": "없음",
-    "codeDestinationHelp": "인증 코드가 있는 메일을 여기에도 보냅니다. 이미 같은 채팅과 주제로 가는 메일은 한 번만 보냅니다."
+    "codeDestinationHelp": "인증 코드가 있는 메일을 여기에도 보냅니다. 이미 같은 채팅과 주제로 가는 메일은 한 번만 보냅니다.",
+    "botSource": "봇",
+    "botSourceReuse": "‘{{name}}’의 봇 사용",
+    "botSourceNew": "새 봇 토큰 입력"
   }
 }

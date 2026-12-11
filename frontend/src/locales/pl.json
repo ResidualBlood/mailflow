@@ -1849,10 +1849,10 @@
       "copyFailed": "Nie udało się skopiować kodu.",
       "openAuthorization": "Otwórz stronę autoryzacji",
       "deviceExpires": "Kod wygasa {{time}}.",
-      "autoSummary": "Automatyczne podsumowania",
+      "autoSummary": "Akcje AI w powiadomieniach",
       "autoSummaryMaxTokens": "Limit wyjścia akcji AI (tokeny)",
       "autoSummaryTimeout": "Limit czasu (sekundy)",
-      "autoSummaryHint": "Dotyczy reguł skrzynki odbiorczej uruchamiających akcję AI dla powiadomienia Telegram; podsumowania w jednym wierszu zachowują swój krótki limit. Powiadomienie, którego podsumowanie nie zdąży, jest wysyłane bez niego."
+      "autoSummaryHint": "Dotyczy reguł skrzynki odbiorczej uruchamiających akcję AI dla powiadomienia Telegram. Powiadomienie wychodzi od razu, a analiza przychodzi później jako odpowiedź; jeśli nie będzie gotowa w limicie czasu, odpowiedź poinformuje o niepowodzeniu. Podsumowania w jednym wierszu zachowują własne krótkie limity."
     },
     "aiActions": {
       "description": "Utwórz własne działania AI. Pojawią się w menu AI podczas czytania wiadomości, obok działania „Podsumuj”. Monit każdego działania zostanie zastosowany do treści wiadomości.",
@@ -2676,7 +2676,8 @@
       "deleteDefault": "Przed usunięciem ustaw inne miejsce jako domyślne.",
       "notFound": "To miejsce docelowe już nie istnieje. Odśwież stronę.",
       "threadId": "Wpisz ID wątku jako dodatnią liczbę całkowitą.",
-      "topicLink": "To nie jest link do wątku. Użyj https://t.me/c/<czat>/<wątek>."
+      "topicLink": "To nie jest link do wątku. Użyj https://t.me/c/<czat>/<wątek>.",
+      "botSource": "To miejsce docelowe nie ma bota do udostępnienia. Wybierz inne albo wpisz token."
     },
     "name": "Nazwa",
     "default": "Domyślne",
@@ -2692,6 +2693,9 @@
     "threadIdHelp": "Dla grupy z wątkami: wklej link do wątku (https://t.me/c/…/…) w polu ID czatu, aby wypełnić oba pola, albo wpisz ID wątku. Zostaw puste dla głównego czatu.",
     "codeDestination": "Miejsce docelowe kodów weryfikacyjnych",
     "codeDestinationNone": "Brak",
-    "codeDestinationHelp": "Poczta z kodem weryfikacyjnym jest wysyłana także tutaj. Poczta, która już trafia do tego samego czatu i wątku, jest wysyłana raz."
+    "codeDestinationHelp": "Poczta z kodem weryfikacyjnym jest wysyłana także tutaj. Poczta, która już trafia do tego samego czatu i wątku, jest wysyłana raz.",
+    "botSource": "Bot w Telegramie",
+    "botSourceReuse": "Użyj bota z „{{name}}”",
+    "botSourceNew": "Wpisz nowy token bota"
   }
 }

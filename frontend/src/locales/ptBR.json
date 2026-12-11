@@ -1830,10 +1830,10 @@
       "copyFailed": "Não foi possível copiar o código.",
       "openAuthorization": "Abrir página de autorização",
       "deviceExpires": "O código expira às {{time}}.",
-      "autoSummary": "Resumos automáticos",
+      "autoSummary": "Ações de IA nas notificações",
       "autoSummaryMaxTokens": "Limite de saída das ações de IA (tokens)",
       "autoSummaryTimeout": "Tempo limite (segundos)",
-      "autoSummaryHint": "Vale quando uma regra da caixa de entrada executa uma ação de IA para uma notificação do Telegram; resumos de uma linha mantêm seu limite curto. Uma notificação cujo resumo esgota o tempo é enviada sem ele."
+      "autoSummaryHint": "Vale quando uma regra da caixa de entrada executa uma ação de IA para uma notificação do Telegram. A notificação sai na hora e a análise chega depois como resposta; se não ficar pronta dentro do tempo limite, a resposta informa a falha. Resumos de uma linha mantêm seus próprios limites curtos."
     },
     "aiActions": {
       "description": "Crie suas próprias ações de IA. Elas aparecem no menu de IA ao ler uma mensagem, junto com Resumir. O prompt de cada ação é aplicado ao conteúdo da mensagem.",
@@ -2653,7 +2653,8 @@
       "deleteDefault": "Torne outro destino o padrão antes de excluir este.",
       "notFound": "Este destino não existe mais. Recarregue a página.",
       "threadId": "Digite o ID do tópico como um número inteiro positivo.",
-      "topicLink": "Isso não é um link de tópico. Use https://t.me/c/<chat>/<tópico>."
+      "topicLink": "Isso não é um link de tópico. Use https://t.me/c/<chat>/<tópico>.",
+      "botSource": "Esse destino não tem um bot para compartilhar. Escolha outro ou digite um token."
     },
     "name": "Nome do destino",
     "default": "Padrão",
@@ -2669,6 +2670,9 @@
     "threadIdHelp": "Para um grupo com tópicos: cole um link de tópico (https://t.me/c/…/…) no ID do chat para preencher ambos, ou digite o ID do tópico. Deixe vazio para o chat principal.",
     "codeDestination": "Destino dos códigos de verificação",
     "codeDestinationNone": "Nenhum destino",
-    "codeDestinationHelp": "E-mails com um código de verificação também são enviados para cá. Um e-mail que já vai para o mesmo chat e tópico é enviado uma única vez."
+    "codeDestinationHelp": "E-mails com um código de verificação também são enviados para cá. Um e-mail que já vai para o mesmo chat e tópico é enviado uma única vez.",
+    "botSource": "Bot do Telegram",
+    "botSourceReuse": "Usar o bot de “{{name}}”",
+    "botSourceNew": "Digitar um novo token de bot"
   }
 }

@@ -9,6 +9,7 @@ const errorKeys = {
   'Invalid Telegram chat ID': 'telegram.errors.chatId',
   'Invalid Telegram topic ID': 'telegram.errors.threadId',
   'Invalid destination name': 'telegram.errors.name',
+  'Invalid bot source': 'telegram.errors.botSource',
   'Excerpt length must be a whole number from 0 to 3000': 'telegram.errors.excerptLength',
   'Messages per sync must be a whole number from 1 to 20': 'telegram.errors.batchLimit',
   'Too many Telegram destinations': 'telegram.errors.tooMany',
@@ -38,10 +39,11 @@ export function parseTopicLink(text) {
 const NEW_DESTINATION = { id: null, name: '', isDefault: false, enabled: true, tokenConfigured: false, chatId: '', threadId: null, excerptLength: 1500, splitLong: true, batchLimit: 5, failures: 0, lastError: null };
 const formOf = d => ({ name: d.name, enabled: d.enabled, token: '', chatId: d.chatId, threadId: d.threadId == null ? '' : String(d.threadId), excerptLength: String(d.excerptLength), splitLong: d.splitLong, batchLimit: String(d.batchLimit) });
 
-function DestinationEditor({ destination, onSaved, onRemoved, onCancel }) {
+function DestinationEditor({ destination, bots = [], onSaved, onRemoved, onCancel }) {
   const { t } = useTranslation();
   const creating = !destination.id;
   const [form, setForm] = useState(() => formOf(destination));
+  const [botFrom, setBotFrom] = useState(() => (creating && bots[0]?.id) || '');
   const [dirty, setDirty] = useState(creating);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -66,7 +68,8 @@ function DestinationEditor({ destination, onSaved, onRemoved, onCancel }) {
     const chatId = form.chatId.trim();
     if (creating || name !== destination.name) out.name = name;
     if (creating || form.enabled !== destination.enabled) out.enabled = form.enabled;
-    if (form.token.trim()) out.token = form.token.trim();
+    if (botFrom) out.botFrom = botFrom;
+    else if (form.token.trim()) out.token = form.token.trim();
     if (chatId && chatId !== destination.chatId) out.chatId = chatId;
     const threadId = form.threadId.trim() === '' ? null : Number(form.threadId);
     if (threadId !== (destination.threadId ?? null)) out.threadId = threadId;
@@ -86,7 +89,7 @@ function DestinationEditor({ destination, onSaved, onRemoved, onCancel }) {
   }, t('webhooks.testSent'));
   const makeDefault = () => run(async () => onSaved(await api.telegram.update(destination.id, { isDefault: true })));
   const remove = () => run(async () => { await api.telegram.remove(destination.id); onRemoved(destination.id); });
-  const missing = badLink || (form.enabled && ((!form.token.trim() && !destination.tokenConfigured) || !form.chatId.trim()));
+  const missing = badLink || (form.enabled && ((!botFrom && !form.token.trim() && !destination.tokenConfigured) || !form.chatId.trim()));
   return <div data-destination={destination.id || 'new'} style={{ border: '1px solid var(--border)', borderRadius: 9, padding: 16, marginBottom: 14 }}>
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
       <strong style={{ fontSize: 14, color: 'var(--text-primary)' }}>{creating ? t('telegram.newDestination') : destination.name}</strong>
@@ -99,7 +102,13 @@ function DestinationEditor({ destination, onSaved, onRemoved, onCancel }) {
     <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <Field label={t('telegram.name')}><input type="text" autoComplete="off" maxLength={60} style={fieldStyle} value={form.name} onChange={e => set('name', e.target.value)} /></Field>
       <Check label={t('telegram.enable')} checked={form.enabled} onChange={v => set('enabled', v)} />
-      <Field label={t('telegram.token')}><PasswordInput autoComplete="new-password" maxLength={200} style={fieldStyle} value={form.token} placeholder={destination.tokenConfigured ? t('webhooks.secretKept') : undefined} onChange={e => set('token', e.target.value)} /></Field>
+      {creating && bots.length > 0 && <Field label={t('telegram.botSource')}>
+        <select style={fieldStyle} value={botFrom} onChange={e => { setBotFrom(e.target.value); setDirty(true); }}>
+          {bots.map(b => <option key={b.id} value={b.id}>{t('telegram.botSourceReuse', { name: b.name })}</option>)}
+          <option value="">{t('telegram.botSourceNew')}</option>
+        </select>
+      </Field>}
+      {!botFrom && <Field label={t('telegram.token')}><PasswordInput autoComplete="new-password" maxLength={200} style={fieldStyle} value={form.token} placeholder={destination.tokenConfigured ? t('webhooks.secretKept') : undefined} onChange={e => set('token', e.target.value)} /></Field>}
       <Field label={t('telegram.chatId')}><input type="text" autoComplete="off" maxLength={120} style={fieldStyle} value={form.chatId} onChange={e => setChat(e.target.value)} /></Field>
       {badLink && <p role="alert" style={{ fontSize: 12, color: 'var(--red)', margin: '-6px 0 10px' }}>{t('telegram.errors.topicLink')}</p>}
       <p style={{ ...helpStyle, margin: '-6px 0 14px' }}>{t('telegram.chatIdHelp')}</p>
@@ -175,7 +184,7 @@ export default function TelegramSettings() {
       </>}
       {destinations.map(d => <DestinationEditor key={d.id} destination={d} onSaved={saved} onRemoved={removed} />)}
       {adding
-        ? <DestinationEditor destination={NEW_DESTINATION} onSaved={saved} onRemoved={removed} onCancel={() => setAdding(false)} />
+        ? <DestinationEditor destination={NEW_DESTINATION} bots={destinations.filter(d => d.tokenConfigured)} onSaved={saved} onRemoved={removed} onCancel={() => setAdding(false)} />
         : <ActionButton disabled={destinations.length >= 20} onClick={() => { setAdding(true); setMessage(''); }}>+ {t('telegram.add')}</ActionButton>}
     </>}
   </section>;

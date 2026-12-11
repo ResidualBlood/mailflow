@@ -1830,10 +1830,10 @@
       "copyFailed": "Impossibile copiare il codice.",
       "openAuthorization": "Apri pagina di autorizzazione",
       "deviceExpires": "Il codice scade alle {{time}}.",
-      "autoSummary": "Riepiloghi automatici",
+      "autoSummary": "Azioni IA nelle notifiche",
       "autoSummaryMaxTokens": "Limite di output delle azioni IA (token)",
       "autoSummaryTimeout": "Limite di tempo (secondi)",
-      "autoSummaryHint": "Si applica quando una regola della posta in arrivo esegue un’azione IA per una notifica Telegram; i riepiloghi di una riga mantengono il loro limite breve. Una notifica il cui riepilogo esaurisce il tempo viene inviata senza."
+      "autoSummaryHint": "Si applica quando una regola della posta in arrivo esegue un’azione IA per una notifica Telegram. La notifica parte subito e l’analisi segue come risposta; se non è pronta entro il limite di tempo, la risposta segnala il fallimento. I riepiloghi di una riga mantengono i propri limiti brevi."
     },
     "aiActions": {
       "description": "Crea le tue azioni IA. Appaiono nel menu IA durante la lettura di un messaggio, accanto a Riassumi. Il prompt di ogni azione viene applicato al contenuto del messaggio.",
@@ -2653,7 +2653,8 @@
       "deleteDefault": "Rendi predefinita un’altra destinazione prima di eliminare questa.",
       "notFound": "Questa destinazione non esiste più. Ricarica la pagina.",
       "threadId": "Inserisci l’ID argomento come numero intero positivo.",
-      "topicLink": "Non è un link a un argomento. Usa https://t.me/c/<chat>/<argomento>."
+      "topicLink": "Non è un link a un argomento. Usa https://t.me/c/<chat>/<argomento>.",
+      "botSource": "Quella destinazione non ha un bot da condividere. Scegline un’altra o inserisci un token."
     },
     "name": "Nome della destinazione",
     "default": "Predefinita",
@@ -2669,6 +2670,9 @@
     "threadIdHelp": "Per un gruppo con argomenti: incolla un link all’argomento (https://t.me/c/…/…) nell’ID chat per compilare entrambi, oppure inserisci l’ID argomento. Lascia vuoto per la chat principale.",
     "codeDestination": "Destinazione dei codici di verifica",
     "codeDestinationNone": "Nessuna",
-    "codeDestinationHelp": "La posta con un codice di verifica viene inviata anche qui. La posta già diretta alla stessa chat e allo stesso argomento viene inviata una sola volta."
+    "codeDestinationHelp": "La posta con un codice di verifica viene inviata anche qui. La posta già diretta alla stessa chat e allo stesso argomento viene inviata una sola volta.",
+    "botSource": "Bot di Telegram",
+    "botSourceReuse": "Usa il bot di «{{name}}»",
+    "botSourceNew": "Inserisci un nuovo token del bot"
   }
 }

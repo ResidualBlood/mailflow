@@ -1830,10 +1830,10 @@
       "copyFailed": "No se pudo copiar el código.",
       "openAuthorization": "Abrir página de autorización",
       "deviceExpires": "El código caduca a las {{time}}.",
-      "autoSummary": "Resúmenes automáticos",
+      "autoSummary": "Acciones de IA en notificaciones",
       "autoSummaryMaxTokens": "Límite de salida de las acciones de IA (tokens)",
       "autoSummaryTimeout": "Límite de tiempo (segundos)",
-      "autoSummaryHint": "Se aplica cuando una regla de bandeja de entrada ejecuta una acción de IA para una notificación de Telegram; los resúmenes de una línea mantienen su límite corto. Una notificación cuyo resumen se queda sin tiempo se envía sin él."
+      "autoSummaryHint": "Se aplica cuando una regla de bandeja de entrada ejecuta una acción de IA para una notificación de Telegram. La notificación sale de inmediato y el análisis llega después como respuesta; si no está listo dentro del límite de tiempo, la respuesta indica que falló. Los resúmenes de una línea mantienen sus propios límites cortos."
     },
     "aiActions": {
       "description": "Crea tus propias acciones de IA. Aparecen en el menú de IA al leer un mensaje, junto a Resumir. El prompt de cada acción se aplica al contenido del mensaje.",
@@ -2653,7 +2653,8 @@
       "deleteDefault": "Haz predeterminado otro destino antes de eliminar este.",
       "notFound": "Este destino ya no existe. Recarga la página.",
       "threadId": "Introduce el ID del tema como un número entero positivo.",
-      "topicLink": "Eso no es un enlace de tema. Usa https://t.me/c/<chat>/<tema>."
+      "topicLink": "Eso no es un enlace de tema. Usa https://t.me/c/<chat>/<tema>.",
+      "botSource": "Ese destino no tiene un bot que compartir. Elige otro o introduce un token."
     },
     "name": "Nombre",
     "default": "Predeterminado",
@@ -2669,6 +2670,9 @@
     "threadIdHelp": "Para un grupo con temas: pega un enlace de tema (https://t.me/c/…/…) en el ID de chat para rellenar ambos, o introduce el ID del tema. Déjalo vacío para el chat principal.",
     "codeDestination": "Destino de códigos de verificación",
     "codeDestinationNone": "Ninguno",
-    "codeDestinationHelp": "El correo con un código de verificación también se envía aquí. El correo que ya va al mismo chat y tema se envía una sola vez."
+    "codeDestinationHelp": "El correo con un código de verificación también se envía aquí. El correo que ya va al mismo chat y tema se envía una sola vez.",
+    "botSource": "Bot de Telegram",
+    "botSourceReuse": "Usar el bot de «{{name}}»",
+    "botSourceNew": "Introducir un nuevo token de bot"
   }
 }

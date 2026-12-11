@@ -2367,10 +2367,10 @@
       "copyFailed": "Kód se nepodařilo zkopírovat.",
       "openAuthorization": "Otevřít autorizační stránku",
       "deviceExpires": "Platnost kódu vyprší v {{time}}.",
-      "autoSummary": "Automatická shrnutí",
+      "autoSummary": "Akce AI v upozorněních",
       "autoSummaryMaxTokens": "Limit výstupu akcí AI (tokeny)",
       "autoSummaryTimeout": "Časový limit (sekundy)",
-      "autoSummaryHint": "Platí, když pravidlo doručené pošty spouští akci AI pro upozornění v Telegramu; jednořádková shrnutí si ponechávají krátký limit. Upozornění, jehož shrnutí nestihne čas, se pošle bez něj."
+      "autoSummaryHint": "Platí, když pravidlo doručené pošty spouští akci AI pro upozornění v Telegramu. Upozornění odejde hned a rozbor přijde později jako odpověď; pokud nebude hotový v časovém limitu, odpověď oznámí selhání. Jednořádková shrnutí si ponechávají vlastní krátké limity."
     },
     "aiActions": {
       "description": "Vytvořte si vlastní akce AI. Při čtení zprávy se zobrazí v nabídce AI vedle možnosti Shrnout. Pokyn každé akce se použije na obsah zprávy.",
@@ -2676,7 +2676,8 @@
       "deleteDefault": "Před smazáním nastavte jako výchozí jiný cíl.",
       "notFound": "Tento cíl už neexistuje. Načtěte stránku znovu.",
       "threadId": "Zadejte ID tématu jako kladné celé číslo.",
-      "topicLink": "To není odkaz na téma. Použijte https://t.me/c/<chat>/<téma>."
+      "topicLink": "To není odkaz na téma. Použijte https://t.me/c/<chat>/<téma>.",
+      "botSource": "Tento cíl nemá bota ke sdílení. Vyberte jiný nebo zadejte token."
     },
     "name": "Název",
     "default": "Výchozí",
@@ -2692,6 +2693,9 @@
     "threadIdHelp": "Pro skupinu s tématy: vložte odkaz na téma (https://t.me/c/…/…) do ID chatu a vyplní se obě pole, nebo zadejte ID tématu. Pro hlavní chat nechte prázdné.",
     "codeDestination": "Cíl pro ověřovací kódy",
     "codeDestinationNone": "Žádný",
-    "codeDestinationHelp": "Pošta s ověřovacím kódem se posílá i sem. Pošta, která už jde do stejného chatu a tématu, se pošle jen jednou."
+    "codeDestinationHelp": "Pošta s ověřovacím kódem se posílá i sem. Pošta, která už jde do stejného chatu a tématu, se pošle jen jednou.",
+    "botSource": "Bot v Telegramu",
+    "botSourceReuse": "Použít bota z „{{name}}“",
+    "botSourceNew": "Zadat nový token bota"
   }
 }

@@ -1830,10 +1830,10 @@
       "copyFailed": "Could not copy the code.",
       "openAuthorization": "Open authorization page",
       "deviceExpires": "Code expires at {{time}}.",
-      "autoSummary": "Automatic summaries",
+      "autoSummary": "AI actions in notifications",
       "autoSummaryMaxTokens": "Output limit for AI actions (tokens)",
       "autoSummaryTimeout": "Time limit (seconds)",
-      "autoSummaryHint": "Applies when an inbox rule runs an AI action for a Telegram notification; one-line summaries keep their short limit. A notification whose summary runs out of time is sent without it."
+      "autoSummaryHint": "Applies when an inbox rule runs an AI action for a Telegram notification. The notification goes out at once and the analysis follows as a reply; if it is not ready within the time limit, the reply says it failed. One-line summaries keep their own short limits."
     },
     "aiActions": {
       "description": "Create your own AI actions. They appear in the AI menu when reading a message, alongside Summarize. Each action's prompt is applied to the message content.",
@@ -2653,7 +2653,8 @@
       "deleteDefault": "Make another destination the default before deleting this one.",
       "notFound": "This destination no longer exists. Reload the page.",
       "threadId": "Enter a topic ID as a positive whole number.",
-      "topicLink": "That is not a topic link. Use https://t.me/c/<chat>/<topic>."
+      "topicLink": "That is not a topic link. Use https://t.me/c/<chat>/<topic>.",
+      "botSource": "That destination has no bot to share. Choose another or enter a token."
     },
     "name": "Name",
     "default": "Default",
@@ -2669,6 +2670,9 @@
     "threadIdHelp": "For a group with topics: paste a topic link (https://t.me/c/…/…) into Chat ID to fill both, or enter the topic ID. Leave empty for the main chat.",
     "codeDestination": "Verification code destination",
     "codeDestinationNone": "None",
-    "codeDestinationHelp": "Mail with a verification code is also sent here. Mail already going to the same chat and topic is sent once."
+    "codeDestinationHelp": "Mail with a verification code is also sent here. Mail already going to the same chat and topic is sent once.",
+    "botSource": "Bot",
+    "botSourceReuse": "Use the bot of “{{name}}”",
+    "botSourceNew": "Enter a new bot token"
   }
 }

@@ -1736,10 +1736,10 @@
       "copyFailed": "Der Code konnte nicht kopiert werden.",
       "openAuthorization": "Autorisierungsseite öffnen",
       "deviceExpires": "Der Code läuft um {{time}} ab.",
-      "autoSummary": "Automatische Zusammenfassungen",
+      "autoSummary": "KI-Aktionen in Benachrichtigungen",
       "autoSummaryMaxTokens": "Ausgabelimit für KI-Aktionen (Tokens)",
       "autoSummaryTimeout": "Zeitlimit (Sekunden)",
-      "autoSummaryHint": "Gilt, wenn eine Posteingangsregel eine KI-Aktion für eine Telegram-Benachrichtigung ausführt; einzeilige Zusammenfassungen behalten ihr kurzes Limit. Läuft die Zeit ab, wird die Benachrichtigung ohne Zusammenfassung gesendet."
+      "autoSummaryHint": "Gilt, wenn eine Posteingangsregel eine KI-Aktion für eine Telegram-Benachrichtigung ausführt. Die Benachrichtigung geht sofort raus, die Auswertung folgt als Antwort; ist sie im Zeitlimit nicht fertig, meldet die Antwort den Fehlschlag. Einzeilige Zusammenfassungen behalten ihre eigenen kurzen Limits."
     },
     "aiActions": {
       "description": "Erstellen Sie eigene KI-Aktionen. Sie erscheinen beim Lesen einer Nachricht im KI-Menü neben „Zusammenfassen“. Der Prompt jeder Aktion wird auf den Nachrichteninhalt angewendet.",
@@ -2653,7 +2653,8 @@
       "deleteDefault": "Lege vor dem Löschen ein anderes Ziel als Standard fest.",
       "notFound": "Dieses Ziel existiert nicht mehr. Lade die Seite neu.",
       "threadId": "Gib die Themen-ID als positive ganze Zahl ein.",
-      "topicLink": "Das ist kein Themenlink. Verwende https://t.me/c/<Chat>/<Thema>."
+      "topicLink": "Das ist kein Themenlink. Verwende https://t.me/c/<Chat>/<Thema>.",
+      "botSource": "Dieses Ziel hat keinen Bot zum Teilen. Wähle ein anderes oder gib ein Token ein."
     },
     "name": "Bezeichnung",
     "default": "Standard",
@@ -2669,6 +2670,9 @@
     "threadIdHelp": "Für eine Gruppe mit Themen: Füge einen Themenlink (https://t.me/c/…/…) in die Chat-ID ein, um beides auszufüllen, oder gib die Themen-ID ein. Leer lassen für den Hauptchat.",
     "codeDestination": "Ziel für Bestätigungscodes",
     "codeDestinationNone": "Keines",
-    "codeDestinationHelp": "E-Mails mit Bestätigungscode werden zusätzlich hierher gesendet. Geht eine E-Mail schon an denselben Chat und dasselbe Thema, wird sie nur einmal gesendet."
+    "codeDestinationHelp": "E-Mails mit Bestätigungscode werden zusätzlich hierher gesendet. Geht eine E-Mail schon an denselben Chat und dasselbe Thema, wird sie nur einmal gesendet.",
+    "botSource": "Bot für Telegram",
+    "botSourceReuse": "Bot von „{{name}}“ verwenden",
+    "botSourceNew": "Neues Bot-Token eingeben"
   }
 }

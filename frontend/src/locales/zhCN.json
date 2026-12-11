@@ -1830,10 +1830,10 @@
       "copyFailed": "无法复制代码。",
       "openAuthorization": "打开授权页面",
       "deviceExpires": "代码将于 {{time}} 过期。",
-      "autoSummary": "自动摘要",
+      "autoSummary": "通知里的 AI 解读",
       "autoSummaryMaxTokens": "AI 动作输出上限（tokens）",
       "autoSummaryTimeout": "时间上限（秒）",
-      "autoSummaryHint": "用于收件箱规则为 Telegram 通知运行 AI 动作；一行摘要仍保持较短的上限。摘要超时的通知会不带摘要直接发出。"
+      "autoSummaryHint": "用于收件箱规则为 Telegram 通知运行 AI 动作。通知会立即发出，解读完成后以回复的形式补发；超过时间上限仍未完成，回复会说明解读失败。一行摘要保持自己的较短上限。"
     },
     "aiActions": {
       "description": "创建你自己的 AI 操作。它们会在阅读邮件时出现在 AI 菜单中，与“摘要”并列。每个操作的提示词会应用于邮件内容。",
@@ -2653,7 +2653,8 @@
       "deleteDefault": "删除前请先把另一个目的地设为默认。",
       "notFound": "此目的地已不存在，请刷新页面。",
       "threadId": "话题 ID 须为正整数。",
-      "topicLink": "这不是话题链接，请使用 https://t.me/c/<群>/<话题> 的格式。"
+      "topicLink": "这不是话题链接，请使用 https://t.me/c/<群>/<话题> 的格式。",
+      "botSource": "该目的地没有可共用的机器人，请另选一个或填写令牌。"
     },
     "name": "名称",
     "default": "默认",
@@ -2669,6 +2670,9 @@
     "threadIdHelp": "用于开启话题的群组：把话题链接（https://t.me/c/…/…）粘贴到聊天 ID 里即可同时填好两项，也可以手填话题 ID。留空则发到主聊天。",
     "codeDestination": "验证码目的地",
     "codeDestinationNone": "不单独推送",
-    "codeDestinationHelp": "提取到验证码的邮件会额外推到这里；原本就发到同一群和话题的邮件只推一次。"
+    "codeDestinationHelp": "提取到验证码的邮件会额外推到这里；原本就发到同一群和话题的邮件只推一次。",
+    "botSource": "机器人",
+    "botSourceReuse": "使用「{{name}}」的机器人",
+    "botSourceNew": "填写新的机器人令牌"
   }
 }

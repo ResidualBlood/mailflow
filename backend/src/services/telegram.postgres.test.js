@@ -84,6 +84,10 @@ describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('Telegram destinations 
     const first = await createDestination(users.fresh, { name: 'Main', enabled: true, token: TOKEN, chatId: '1' });
     const second = await createDestination(users.fresh, { name: 'Research', enabled: true, token: TOKEN, chatId: '-1002', threadId: 15, batchLimit: 3 });
     expect(second.threadId).toBe(15);
+    const third = await createDestination(users.fresh, { name: 'Codes', enabled: true, chatId: '-1002', threadId: 16, botFrom: second.id });
+    expect(decrypt((await database.query('SELECT bot_token FROM telegram_destinations WHERE id = $1', [third.id])).rows[0].bot_token)).toBe(TOKEN);
+    await expect(createDestination(users.fresh, { name: 'Theirs', botFrom: (await rows(users.configured))[0].id })).rejects.toThrow('Invalid bot source');
+    await deleteDestination(users.fresh, third.id);
     expect([first.isDefault, second.isDefault]).toEqual([true, false]);
     await updateDestination(users.fresh, second.id, { isDefault: true });
     await updateDestination(users.fresh, first.id, { receivesCodes: true });

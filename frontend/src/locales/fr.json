@@ -1830,10 +1830,10 @@
       "copyFailed": "Impossible de copier le code.",
       "openAuthorization": "Ouvrir la page d’autorisation",
       "deviceExpires": "Le code expire à {{time}}.",
-      "autoSummary": "Résumés automatiques",
+      "autoSummary": "Actions IA dans les notifications",
       "autoSummaryMaxTokens": "Limite de sortie des actions IA (jetons)",
       "autoSummaryTimeout": "Délai maximal (secondes)",
-      "autoSummaryHint": "S’applique quand une règle de réception exécute une action IA pour une notification Telegram ; les résumés en une ligne gardent leur limite courte. Une notification dont le résumé dépasse le délai est envoyée sans lui."
+      "autoSummaryHint": "S’applique quand une règle de réception exécute une action IA pour une notification Telegram. La notification part aussitôt et l’analyse suit en réponse ; si elle n’est pas prête dans le délai, la réponse signale l’échec. Les résumés en une ligne gardent leurs propres limites courtes."
     },
     "aiActions": {
       "description": "Créez vos propres actions IA. Elles apparaissent dans le menu IA lors de la lecture d'un message, à côté de Résumer. Le prompt de chaque action est appliqué au contenu du message.",
@@ -2653,7 +2653,8 @@
       "deleteDefault": "Définissez une autre destination par défaut avant de supprimer celle-ci.",
       "notFound": "Cette destination n’existe plus. Rechargez la page.",
       "threadId": "Saisissez l’ID du sujet sous forme d’entier positif.",
-      "topicLink": "Ce n’est pas un lien de sujet. Utilisez https://t.me/c/<discussion>/<sujet>."
+      "topicLink": "Ce n’est pas un lien de sujet. Utilisez https://t.me/c/<discussion>/<sujet>.",
+      "botSource": "Cette destination n’a pas de bot à partager. Choisissez-en une autre ou saisissez un jeton."
     },
     "name": "Nom",
     "default": "Par défaut",
@@ -2669,6 +2670,9 @@
     "threadIdHelp": "Pour un groupe avec sujets : collez un lien de sujet (https://t.me/c/…/…) dans l’ID de discussion pour remplir les deux, ou saisissez l’ID du sujet. Laissez vide pour la discussion principale.",
     "codeDestination": "Destination des codes de vérification",
     "codeDestinationNone": "Aucune",
-    "codeDestinationHelp": "Les messages contenant un code de vérification sont aussi envoyés ici. Un message qui va déjà à la même discussion et au même sujet n’est envoyé qu’une fois."
+    "codeDestinationHelp": "Les messages contenant un code de vérification sont aussi envoyés ici. Un message qui va déjà à la même discussion et au même sujet n’est envoyé qu’une fois.",
+    "botSource": "Bot Telegram",
+    "botSourceReuse": "Utiliser le bot de « {{name}} »",
+    "botSourceNew": "Saisir un nouveau jeton de bot"
   }
 }

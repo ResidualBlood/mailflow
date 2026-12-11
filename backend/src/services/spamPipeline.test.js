@@ -160,6 +160,27 @@ describe('classifyAndTagMessage — scenario 2: active user moves spam', () => {
       );
     });
 
+  it('hands the move the account\'s IMAP host, so a Tencent account gets its own move (no EXPUNGE)', async () => {
+    getModelForUser.mockResolvedValue(trainedModel(200));
+    query.mockResolvedValueOnce({
+      rows: [messageRow({
+        account_imap_host: 'imap.qq.com',
+        subject: 'CHEAP VIAGRA!!! WIN $$$',
+        body_text: 'Click here. Buy now. Limited time offer, act now!',
+        from_email: 'spammer@spoof.biz',
+        replyTo: 'other@evil.com',
+        attachments: [{ filename: 'invoice.exe' }],
+      })],
+    });
+    const imap = imapFacade();
+    await classifyAndTagMessage(MESSAGE_ID, { imap });
+    expect(query.mock.calls[0][0]).toContain('a.imap_host AS account_imap_host');
+    expect(imap.moveMessage).toHaveBeenCalledWith(
+      { id: ACCOUNT_ID, email_address: 'user@example.com', imap_host: 'imap.qq.com' },
+      100, 'INBOX', 'Junk',
+    );
+  });
+
   it('does NOT move when the folder_mappings.spam is unconfigured', async () => {
     getModelForUser.mockResolvedValue(trainedModel(200));
     query.mockResolvedValueOnce({

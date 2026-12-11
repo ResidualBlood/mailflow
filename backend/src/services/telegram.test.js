@@ -1403,6 +1403,37 @@ describe('mark read after push', () => {
     expect(messagesSent().map(b => b.text)).toContain('📥 Work &lt;me@work.example&gt; · 3 new messages');
     expect(marked()).toEqual(['p3']);
   });
+  it('leaves the mail unread when the destination was set not to mark it while the notification waited', async () => {
+    dests = [destination({ mark_read_after_push: true })];
+    fetchMock.mockImplementation(async () => {
+      dests = [destination({ mark_read_after_push: false })];
+      return ok();
+    });
+    await send([plain(1)]);
+    expect(messagesSent()).toHaveLength(1);
+    expect(marked()).toEqual([]);
+    const reread = query.mock.calls.filter(([sql]) => sql.includes('mark_read_after_push FROM telegram_destinations'));
+    expect(reread.map(([, params]) => params)).toEqual([[DEFAULT_ID, 'u1']]);
+  });
+  it('rereads the switch of the destination the code mail actually reached', async () => {
+    dests = [destination({ chat_id: GROUP, mark_read_after_push: true }), codes({ mark_read_after_push: true })];
+    fetchMock.mockImplementation(async () => {
+      dests = [destination({ chat_id: GROUP, mark_read_after_push: true }), codes({ mark_read_after_push: false })];
+      return ok();
+    });
+    await send([mail]);
+    expect(messagesSent()).toEqual([expect.objectContaining({ message_thread_id: 9 })]);
+    expect(marked()).toEqual([]);
+  });
+  it('rereads the junk destination\'s switch too', async () => {
+    dests = [destination(), junk({ mark_read_after_push: true })];
+    fetchMock.mockImplementation(async () => {
+      dests = [destination(), junk({ mark_read_after_push: false })];
+      return ok();
+    });
+    await notifyTelegramJunk({ userId: 'u1', accountName: 'Gmail', source: 'folder', messages: [spam] });
+    expect(marked()).toEqual([]);
+  });
   it('logs a failed mark and still delivers', async () => {
     dests = [destination({ mark_read_after_push: true })];
     engine.markReadAfterPush.mockRejectedValue(new Error('db down'));

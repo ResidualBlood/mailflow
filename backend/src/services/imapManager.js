@@ -2924,6 +2924,15 @@ async function moveUids(client, range, toFolder, { expunge = true } = {}) {
 
 const moveOptsFor = account => ({ expunge: !providerProfile(account).noExpunge });
 
+// Under the mailbox lock, as permanentDeleteMessage checks it: a uid is only meaningful in the
+// UIDVALIDITY generation it was read in.
+const uidValidityMatches = (client, expected) => expected == null || String(client.mailbox?.uidValidity) === String(expected);
+
+function checkUidValidity(client, folder, expected) {
+  if (uidValidityMatches(client, expected)) return;
+  throw Object.assign(new Error(`UIDVALIDITY of ${folder} is ${client.mailbox?.uidValidity}, the row has ${expected}`), { uidValidityMismatch: true });
+}
+
 // On a noExpunge account (providers.js) a delete is a move to the server's Trash, and a delete from
 // Trash is refused with this code, before anything is sent: the server cleans its own Trash.
 export const TRASH_DELETE_UNSUPPORTED = 'trash_delete_unsupported';
@@ -5162,6 +5171,8 @@ export class ImapManager {
       deferAutoMove,
       onVerdict,
       imap: {
+        // With this account's full row: the provider profile (a Tencent account never
+        // expunges) comes from its host, and the pool needs the row to log in.
         // Serialized per account (AUTO_MOVE_MAX_CONCURRENT_PER_ACCOUNT): the
         // classification above keeps running concurrently, only the IMAP move is
         // queued, so a burst of classified messages cannot fan out that many
@@ -5170,7 +5181,7 @@ export class ImapManager {
           const key = acct?.id || account.id;
           await this._autoMoveSem.acquire(key, { timeoutMs: AUTO_MOVE_QUEUE_TIMEOUT_MS });
           try {
-            return await this.moveMessage(acct, uid, fromFolder, toFolder);
+            return await this.moveMessage(acct?.id && acct.id !== account.id ? acct : account, uid, fromFolder, toFolder);
           } finally {
             this._autoMoveSem.release(key);
           }
@@ -7860,7 +7871,10 @@ export class ImapManager {
     });
   }
 
-  async setFlag(account, uid, folder, flag, value) {
+  // With expectUidValidity (the row's folder generation), nothing is stored unless the selected
+  // mailbox still has that UIDVALIDITY: a uid read from a row of an older generation can name
+  // another message now. The error then carries uidValidityMismatch, and the sync rebuilds the rows.
+  async setFlag(account, uid, folder, flag, value, { expectUidValidity } = {}) {
     // Serialized per account. Review found a cross-call inversion: call A's persistent
     // STORE could be granted its lock just before the 5s deadline, linger on the wire
     // while the fallback also stored, and land AFTER a newer call B stored the opposite
@@ -7868,7 +7882,7 @@ export class ImapManager {
     // an older op). Two flag operations for one account never overlap now, so a stale
     // STORE cannot outlive a newer one. Waiters are short: the inner attempt is bounded.
     const prev = this._flagOpChains.get(account.id) || Promise.resolve();
-    const run = prev.catch(() => {}).then(() => this._setFlagInner(account, uid, folder, flag, value));
+    const run = prev.catch(() => {}).then(() => this._setFlagInner(account, uid, folder, flag, value, expectUidValidity));
     this._flagOpChains.set(account.id, run);
     try {
       return await run;
@@ -7884,7 +7898,9 @@ export class ImapManager {
   // message unread again, as the server has it.
   async markReadAfterPush(messageId) {
     const { rows: [msg] } = await query(
-      'UPDATE messages SET is_read = true, read_changed_at = NOW() WHERE id = $1 AND is_read = false RETURNING id, account_id, uid, folder',
+      `UPDATE messages SET is_read = true, read_changed_at = NOW() WHERE id = $1 AND is_read = false
+       RETURNING id, account_id, uid, folder,
+         (SELECT uid_validity FROM folders f WHERE f.account_id = messages.account_id AND f.path = messages.folder) AS uid_validity`,
       [messageId]
     );
     if (!msg) return;
@@ -7896,14 +7912,18 @@ export class ImapManager {
       return;
     }
     try {
-      await this.setFlag(account, msg.uid, msg.folder, '\\Seen', true);
+      await this.setFlag(account, msg.uid, msg.folder, '\\Seen', true, { expectUidValidity: msg.uid_validity ?? undefined });
       this._resolveFlagPush(msg.account_id, msg.id, '\\Seen');
     } catch (err) {
+      if (err.uidValidityMismatch) {
+        console.warn(`markReadAfterPush: message ${msg.id} not stored: ${err.message}; the next sync rebuilds the folder`);
+        return;
+      }
       console.warn(`markReadAfterPush: STORE \\Seen for message ${msg.id} failed, not retried: ${extractImapError(err)}`);
     }
   }
 
-  async _setFlagInner(account, uid, folder, flag, value) {
+  async _setFlagInner(account, uid, folder, flag, value, expectUidValidity) {
     console.log(`setFlag: uid=${uid} folder=${folder} flag=${flag} value=${value}`);
 
     // Attempt 0: the persistent IDLE connection, the way Thunderbird stores flags: DONE,
@@ -7941,6 +7961,7 @@ export class ImapManager {
             // after the pool path's is the inversion described at setFlag.
             await refreshSelectedMailbox(client);
             if (expired) throw new Error('persistent flag store timed out');
+            checkUidValidity(client, folder, expectUidValidity);
             const applied = value
               ? await client.messageFlagsAdd(String(uid), [flag], { uid: true })
               : await client.messageFlagsRemove(String(uid), [flag], { uid: true });
@@ -7956,6 +7977,7 @@ export class ImapManager {
           // Mark the detached attempt dead BEFORE falling through: its late-arriving lock
           // must release-and-exit, not store a flag the pool path is about to store again.
           expired = true;
+          if (err.uidValidityMismatch) throw err;
           logger.debug(`setFlag persistent attempt failed, using pool: ${extractImapError(err)}`);
         }
       }
@@ -7984,6 +8006,7 @@ export class ImapManager {
         await withFreshClient(account, async (client) => {
           const lock = await client.getMailboxLock(folder);
           try {
+            checkUidValidity(client, folder, expectUidValidity);
             const flagResult = value
               ? await client.messageFlagsAdd(String(uid), [flag], { uid: true })
               : await client.messageFlagsRemove(String(uid), [flag], { uid: true });
@@ -7997,6 +8020,7 @@ export class ImapManager {
         });
         return; // applied
       } catch (err) {
+        if (err.uidValidityMismatch) throw err;
         lastErr = err;
         if (attempt < 2) await new Promise(r => setTimeout(r, 400));
       }
@@ -8195,7 +8219,7 @@ export class ImapManager {
       const trash = providerProfile(account).noExpunge ? await noExpungeTrash(client, account, folder) : null;
       const lock = await client.getMailboxLock(folder);
       try {
-        if (expectUidValidity != null && String(client.mailbox?.uidValidity) !== String(expectUidValidity)) return false;
+        if (!uidValidityMatches(client, expectUidValidity)) return false;
         if (expected) {
           let copy = null;
           // An unsolicited FETCH (a flag change) carries no envelope and must not stand in for the copy.

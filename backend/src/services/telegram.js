@@ -469,11 +469,14 @@ async function sendParts({ row, token }, text, { parseMode, split = true, langua
 }
 
 // Once Telegram accepted a message's notification (its first part, when split) at a destination
-// set to mark it read, the mail is marked read the way a click marks it. A failure is logged, not
-// retried, and never holds up the push.
-async function markReadAfterPush(row, message, sent) {
+// set to mark it read, the mail is marked read the way a click marks it. The setting is read again
+// then, since the notification can wait long in the queue and the user may have turned it off.
+// A failure is logged, not retried, and never holds up the push.
+async function markReadAfterPush(userId, row, message, sent) {
   if (!sent.length || !row.mark_read_after_push || !message.id) return;
   try {
+    const fresh = (await query('SELECT mark_read_after_push FROM telegram_destinations WHERE id = $1 AND user_id = $2', [row.id, userId])).rows[0];
+    if (!fresh?.mark_read_after_push) return;
     await getMailEngine().markReadAfterPush(message.id);
   } catch (err) {
     console.warn(`Telegram destination ${row.id}: marking message ${message.id} read after its push failed: ${err.message}`);
@@ -844,7 +847,7 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
     if (error) console.warn(`Telegram notification for message ${message.id} to destination ${row.id} failed for user ${userId} after ${elapsed} ms: ${error}`);
     else console.info(`Telegram notification for message ${message.id} reached destination ${row.id} after ${elapsed} ms`);
     const recorded = cancelled ? null : recordDelivery(row.id, row.revision, error || null);
-    const marked = markReadAfterPush(row, message, sent);
+    const marked = markReadAfterPush(userId, row, message, sent);
     const result = { destinationId: row.id, messageId: message.id, sent, ...(error ? { error } : {}) };
     if (reportRefusal && refusedForGood({ sent, cancelled, status })) {
       await recorded;
@@ -960,7 +963,7 @@ export async function notifyTelegramJunk({ userId, accountName, source, messages
       if (error) console.warn(`Telegram junk notification for message ${message.id} to destination ${row.id} failed for user ${userId} after ${Date.now() - started} ms: ${error}`);
       else console.info(`Telegram junk notification for message ${message.id} reached destination ${row.id} after ${Date.now() - started} ms`);
       if (!cancelled) await recordDelivery(row.id, row.revision, error || null);
-      await markReadAfterPush(row, message, sent);
+      await markReadAfterPush(userId, row, message, sent);
       const result = { destinationId: row.id, messageId: message.id, sent, ...(error ? { error } : {}) };
       return role === 'code' && refusedForGood({ sent, cancelled, status }) ? { ...result, refused: true } : result;
     };

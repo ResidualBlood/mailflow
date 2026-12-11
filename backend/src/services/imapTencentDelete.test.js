@@ -29,6 +29,7 @@ vi.mock('./mailAccess.js', () => ({ getAccountAddresses: vi.fn(async () => []) }
 
 import { ImapManager, evictPool, TRASH_DELETE_UNSUPPORTED } from './imapManager.js';
 import { ImapFlow } from 'imapflow';
+import { classifyAndTagMessage } from './spamPipeline.js';
 import { query } from './db.js';
 import { resolveForConnection } from './hostValidation.js';
 import { getConnectionPolicy } from './connectionPolicy.js';
@@ -42,7 +43,7 @@ const other = { ...qq, id: 'other', imap_host: 'imap.example.com' };
 const QQ_CAPS = ['IMAP4', 'IMAP4rev1', 'XLIST', 'MOVE', 'IDLE', 'NAMESPACE', 'CHILDREN', 'ID', 'UIDPLUS'];
 
 function makeServer({ capabilities = QQ_CAPS, trashFlagged = true } = {}) {
-  const folder = (uids, extra = {}) => ({ uids, uidNext: Math.max(0, ...uids) + 1, deleted: new Set(), ...extra });
+  const folder = (uids, extra = {}) => ({ uids, uidNext: Math.max(0, ...uids) + 1, uidValidity: 1n, deleted: new Set(), ...extra });
   return {
     capabilities,
     trashFlagged,
@@ -98,7 +99,7 @@ function connectionTo(server) {
 
     async getMailboxLock(path) {
       log('SELECT', path);
-      this.mailbox = { path, exists: server.folders[path].uids.length };
+      this.mailbox = { path, exists: server.folders[path].uids.length, uidValidity: server.folders[path].uidValidity };
       this.state = this.states.SELECTED;
       return { release: () => {} };
     },
@@ -348,7 +349,7 @@ describe('marking a message read after its Telegram push', () => {
   beforeEach(() => { mgr.broadcast = vi.fn(); });
 
   it('stores \\Seen on the unread message, updates the row, and expunges nothing', async () => {
-    markQueries({ id: 'm1', account_id: 'qq', uid: 8362, folder: 'INBOX' });
+    markQueries({ id: 'm1', account_id: 'qq', uid: 8362, folder: 'INBOX', uid_validity: '1' });
     await mgr.markReadAfterPush('m1');
     expect(sent('STORE +FLAGS')).toEqual([['STORE +FLAGS', '\\Seen', '8362']]);
     expect(server.commands.filter(([c]) => !['SELECT', 'STORE +FLAGS', 'LOGOUT'].includes(c))).toEqual([]);
@@ -369,6 +370,34 @@ describe('marking a message read after its Telegram push', () => {
     expectNothingExpunged();
   });
 
+  it('stores nothing when the folder\'s UIDVALIDITY no longer matches the row, and leaves it to the sync', async () => {
+    server.folders.Junk.uidValidity = 2n;
+    markQueries({ id: 'j1', account_id: 'qq', uid: 31, folder: 'Junk', uid_validity: '1' });
+    await mgr.markReadAfterPush('j1');
+    expect(sent('SELECT')).toEqual([['SELECT', 'Junk']]);
+    expect(sent('STORE +FLAGS')).toEqual([]);
+    expectNothingExpunged();
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('UIDVALIDITY'));
+  });
+
+  it('checks UIDVALIDITY on the persistent INBOX session too', async () => {
+    server.folders.INBOX.uidValidity = 5n;
+    const persistent = connectionTo(server);
+    mgr.connections.set('qq', persistent);
+    markQueries({ id: 'm1', account_id: 'qq', uid: 8362, folder: 'INBOX', uid_validity: '1' });
+    await mgr.markReadAfterPush('m1');
+    expect(sent('STORE +FLAGS')).toEqual([]);
+    expectNothingExpunged();
+    mgr.connections.delete('qq');
+  });
+
+  it('reads the row\'s UIDVALIDITY from its folder in the same statement that marks it', async () => {
+    markQueries({ id: 'm1', account_id: 'qq', uid: 8362, folder: 'INBOX', uid_validity: '1' });
+    await mgr.markReadAfterPush('m1');
+    const [sql] = query.mock.calls.find(([s]) => s.startsWith('UPDATE messages'));
+    expect(sql).toMatch(/SELECT uid_validity FROM folders/);
+  });
+
   it('sends nothing for a message that is already read', async () => {
     markQueries(null);
     await mgr.markReadAfterPush('m1');
@@ -382,8 +411,28 @@ describe('marking a message read after its Telegram push', () => {
     const enqueue = vi.spyOn(mgr, '_enqueueFlagPush');
     await expect(mgr.markReadAfterPush('m1')).resolves.toBeUndefined();
     expect(mgr.setFlag).toHaveBeenCalledTimes(1);
-    expect(mgr.setFlag).toHaveBeenCalledWith(qq, 8362, 'INBOX', '\\Seen', true);
+    expect(mgr.setFlag).toHaveBeenCalledWith(qq, 8362, 'INBOX', '\\Seen', true, { expectUidValidity: undefined });
     expect(enqueue).not.toHaveBeenCalled();
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('NO STORE failed'));
   });
+});
+
+// The antispam auto-move hands the engine only the account's id, address and host (spamPipeline.js).
+describe('a Tencent spam auto-move without MOVE', () => {
+  const autoMove = async () => {
+    mgr.maybeClassifyNewMessage({ ...qq, antispam_enabled: true }, 'm1', {}, {});
+    const { imap } = classifyAndTagMessage.mock.calls.at(-1)[1];
+    return imap.moveMessage({ id: 'qq', email_address: 'u@qq.com' }, 8362, 'INBOX', 'Junk');
+  };
+  beforeEach(() => { classifyAndTagMessage.mockResolvedValue({ verdict: 'spam' }); });
+
+  for (const caps of [QQ_CAPS.filter(c => c !== 'MOVE'), QQ_CAPS.filter(c => c !== 'MOVE' && c !== 'UIDPLUS')]) {
+    it(`copies to Junk and flags the source \\Deleted, never expunging (${caps.includes('UIDPLUS') ? 'with' : 'without'} UIDPLUS)`, async () => {
+      server = makeServer({ capabilities: caps });
+      await autoMove();
+      expectNothingExpunged();
+      expect(sent('COPY')).toEqual([['COPY', [8362], 'Junk']]);
+      expect(sent('STORE +FLAGS')).toEqual([['STORE +FLAGS', '\\Deleted', '8362']]);
+    });
+  }
 });

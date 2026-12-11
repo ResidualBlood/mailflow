@@ -64,7 +64,7 @@ const round = (n, places = 3) => Math.round(n * 10 ** places) / 10 ** places;
  */
 export async function classifyAndTagMessage(messageId, opts = {}) {
   const data = await query(`
-    SELECT m.*, a.user_id AS owner_id, a.email_address AS account_email,
+    SELECT m.*, a.user_id AS owner_id, a.email_address AS account_email, a.imap_host AS account_imap_host,
            a.antispam_enabled, a.folder_mappings, a.trusted_authserv_id,
            u.preferences->>'spamEnabled' AS master_spam_enabled
     FROM messages m
@@ -210,7 +210,8 @@ async function autoMove(row, spamFolder, imap, messageId) {
   imap._guardMoveUid?.(row.account_id, row.folder, row.uid);
   try {
     const newUid = await imap.moveMessage(
-      { id: row.account_id, email_address: row.account_email },
+      // imap_host picks the provider profile: a Tencent account must never be expunged.
+      { id: row.account_id, email_address: row.account_email, imap_host: row.account_imap_host },
       row.uid, row.folder, spamFolder,
     );
     if (newUid != null) {

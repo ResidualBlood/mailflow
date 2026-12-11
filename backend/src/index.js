@@ -57,6 +57,7 @@ import { getUpdateStatus } from './services/updateCheck.js';
 import { recordHttp } from './services/performanceMetrics.js';
 import { shutDown } from './services/sendShutdown.js';
 import { startScheduledSender } from './services/scheduledSend.js';
+import { startTelegramAutoArchive } from './services/telegramAutoArchive.js';
 import { backfillMessageSearch } from './services/messageSearchBackfill.js';
 
 const packageMeta = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf-8'));
@@ -276,6 +277,9 @@ startCardavScheduler();
 
 // Nightly anti-spam model retrains, staggered per-user across 24h.
 startSpamScheduler();
+
+// Archive, once a day, read mail whose Telegram destination says to after so many days.
+startTelegramAutoArchive(imapManager);
 
 // Re-connect all enabled IMAP accounts on startup with bounded concurrency so a
 // large user base doesn't hammer IMAP servers and the DB connection pool at once.

@@ -28,6 +28,7 @@ vi.mock('./spamPipeline.js', () => ({ classifyAndTagMessage: vi.fn() }));
 vi.mock('./mailAccess.js', () => ({ getAccountAddresses: vi.fn(async () => []) }));
 
 import { ImapManager, evictPool, TRASH_DELETE_UNSUPPORTED } from './imapManager.js';
+import { runTelegramAutoArchive } from './telegramAutoArchive.js';
 import { ImapFlow } from 'imapflow';
 import { classifyAndTagMessage } from './spamPipeline.js';
 import { query } from './db.js';
@@ -433,6 +434,44 @@ describe('a Tencent spam auto-move without MOVE', () => {
       expectNothingExpunged();
       expect(sent('COPY')).toEqual([['COPY', [8362], 'Junk']]);
       expect(sent('STORE +FLAGS')).toEqual([['STORE +FLAGS', '\\Deleted', '8362']]);
+    });
+  }
+});
+
+// The daily auto-archive by Telegram destination (telegramAutoArchive.js) archives Tencent mail
+// through the account's ordinary move, so the move stays a MOVE, or a COPY and a \Deleted flag.
+describe('the Telegram auto-archive on a Tencent account', () => {
+  const run = async () => {
+    server.folders.Archive = { uids: [5], uidNext: 6, uidValidity: 1n, deleted: new Set() };
+    query.mockImplementation(async (sql) => {
+      if (sql.includes('FROM telegram_pushes')) return { rows: [{ id: 'm1', uid: 8362, account_id: 'qq' }] };
+      if (sql.includes('FROM email_accounts')) return { rows: [qq] };
+      if (sql.includes("special_use = '\\Archive'")) return { rows: [{ path: 'Archive' }] };
+      if (sql.startsWith('UPDATE messages SET folder')) return { rows: [{ is_read: true }], rowCount: 1 };
+      if (sql.startsWith('DELETE FROM messages')) return { rows: [], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    });
+    return runTelegramAutoArchive(mgr);
+  };
+
+  it('moves the message with MOVE and expunges nothing', async () => {
+    expect(await run()).toMatchObject({ archived: 1, failed: 0 });
+    expect(sent('UID MOVE')).toEqual([['UID MOVE', [8362], 'Archive']]);
+    expect(sent('COPY')).toEqual([]);
+    expect(sent('STORE +FLAGS')).toEqual([]);
+    expectNothingExpunged();
+    expect(server.folders.INBOX.uids).toEqual([2, 8363]);
+  });
+
+  for (const caps of [QQ_CAPS.filter(c => c !== 'MOVE'), QQ_CAPS.filter(c => c !== 'MOVE' && c !== 'UIDPLUS')]) {
+    it(`without MOVE copies and flags the source \\Deleted, never expunging (${caps.includes('UIDPLUS') ? 'with' : 'without'} UIDPLUS)`, async () => {
+      server = makeServer({ capabilities: caps });
+      expect(await run()).toMatchObject({ failed: 0 });
+      expect(sent('COPY')).toEqual([['COPY', [8362], 'Archive']]);
+      expect(sent('STORE +FLAGS')).toEqual([['STORE +FLAGS', '\\Deleted', '8362']]);
+      expect(sent('UID MOVE')).toEqual([]);
+      expectNothingExpunged();
+      expect(server.folders.INBOX.uids).toContain(2);
     });
   }
 });

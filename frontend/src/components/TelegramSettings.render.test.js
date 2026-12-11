@@ -115,7 +115,7 @@ describe('Telegram destinations', () => {
     await setValue(input(form, 'telegram.batchLimit'), '3');
     await click(button('common.save', form));
     const write = calls.find(c => c.method === 'POST');
-    assert.deepEqual(write.body, { name: 'Main', enabled: true, token: TOKEN, chatId: '424242', excerptLength: 1500, splitLong: true, markReadAfterPush: false, batchLimit: 3 });
+    assert.deepEqual(write.body, { name: 'Main', enabled: true, token: TOKEN, chatId: '424242', excerptLength: 1500, splitLong: true, markReadAfterPush: false, batchLimit: 3, archiveAfterDays: null });
     assert.equal(write.headers['X-Requested-With'], 'MailFlow');
     assert.match(host.textContent, /telegram.saved/);
     assert.equal(card('new'), null);
@@ -248,6 +248,27 @@ describe('Telegram destinations', () => {
     assert.deepEqual(calls.filter(c => c.method === 'PUT').map(c => [c.url.split('/').pop(), c.body]),
       [[ID, { markReadAfterPush: true }], ['codes', { markReadAfterPush: false }]]);
     assert.equal(toggle(card(ID)).getAttribute('aria-checked'), 'true');
+  });
+
+  test('sets and clears the days after which read mail a destination announced is archived', async () => {
+    destinations = [stored(), stored({ id: 'ads', name: 'Ads', isDefault: false, archiveAfterDays: 7 })];
+    await mount();
+    const days = form => input(form, 'telegram.archiveAfterDays');
+    assert.equal(days(card(ID)).value, '');
+    assert.equal(days(card('ads')).value, '7');
+    assert.match(card(ID).textContent, /telegram.archiveAfterDaysHelp/);
+    await setValue(days(card(ID)), '0');
+    assert.equal(button('common.save', card(ID)).disabled, true);
+    await setValue(days(card(ID)), '1.5');
+    assert.equal(button('common.save', card(ID)).disabled, true);
+    await setValue(days(card(ID)), '30');
+    await click(button('common.save', card(ID)));
+    await setValue(days(card('ads')), '');
+    await click(button('common.save', card('ads')));
+    assert.deepEqual(calls.filter(c => c.method === 'PUT').map(c => [c.url.split('/').pop(), c.body]),
+      [[ID, { archiveAfterDays: 30 }], ['ads', { archiveAfterDays: null }]]);
+    assert.equal(days(card(ID)).value, '30');
+    assert.equal(days(card('ads')).value, '');
   });
 
   test('chooses a junk destination and clears it again', async () => {

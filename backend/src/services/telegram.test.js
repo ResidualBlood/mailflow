@@ -30,7 +30,7 @@ const sentTexts = () => fetchMock.mock.calls.map(([, init]) => JSON.parse(init.b
 const sentTo = token => fetchMock.mock.calls.filter(([url]) => url === `https://api.telegram.org/bot${token}/sendMessage`).map(([, init]) => JSON.parse(init.body));
 const destination = (fields = {}) => ({
   id: DEFAULT_ID, user_id: 'u1', name: 'Telegram', is_default: true, receives_codes: false, receives_junk: false, enabled: true, bot_token: `encrypted:${TOKEN}`, chat_id: '42', message_thread_id: null,
-  excerpt_length: 1500, split_long: true, batch_limit: 5, mark_read_after_push: false, revision: 'rev-1', failures: 0, last_error: null, ...fields,
+  excerpt_length: 1500, split_long: true, batch_limit: 5, mark_read_after_push: false, archive_after_days: null, revision: 'rev-1', failures: 0, last_error: null, ...fields,
 });
 
 let logs;
@@ -1205,9 +1205,20 @@ describe('destination settings', () => {
     const settings = await getTelegram('u1');
     expect(settings).toEqual({ destinations: [{
       id: DEFAULT_ID, name: 'Telegram', isDefault: true, receivesCodes: false, receivesJunk: false, enabled: true, tokenConfigured: true, chatId: '42', threadId: null,
-      excerptLength: 1500, splitLong: true, batchLimit: 5, markReadAfterPush: false, failures: 0, lastError: null,
+      excerptLength: 1500, splitLong: true, batchLimit: 5, markReadAfterPush: false, archiveAfterDays: null, failures: 0, lastError: null,
     }] });
     expect(JSON.stringify(settings)).not.toContain(TOKEN.split(':')[1]);
+  });
+
+  it('saves the days after which read mail it announced is archived, or none', async () => {
+    await updateDestination('u1', DEFAULT_ID, { archiveAfterDays: 7 });
+    expect(sqlCalls('UPDATE').at(-1)[0]).toContain('archive_after_days = $5');
+    expect(sqlCalls('UPDATE').at(-1)[1].at(-1)).toBe(7);
+    await updateDestination('u1', DEFAULT_ID, { archiveAfterDays: null });
+    expect(sqlCalls('UPDATE').at(-1)[1].at(-1)).toBe(null);
+    for (const bad of [0, -1, 1.5, '7', 3651]) {
+      await expect(updateDestination('u1', DEFAULT_ID, { archiveAfterDays: bad })).rejects.toThrow('Archive after must be a whole number of days from 1 to 3650');
+    }
   });
 
   it('encrypts the token of a new destination, and makes the first one the default', async () => {
@@ -1487,5 +1498,66 @@ describe('mark read after push', () => {
     const many = [1, 2, 3].map(i => ({ ...spam, id: `j${i}`, uid: 50 + i, messageId: `<offer-${i}@spam.example>` }));
     await notifyTelegramJunk({ userId: 'u1', accountName: 'Gmail', source: 'folder', messages: many });
     expect(marked()).toEqual(['j3']);
+  });
+});
+
+describe('where a push was accepted', () => {
+  const GROUP = '-1001234567890';
+  const CODES = '00000000-0000-4000-8000-0000000000c1';
+  const JUNK = '00000000-0000-4000-8000-0000000000d1';
+  const codes = (fields = {}) => destination({ id: CODES, name: 'Codes', is_default: false, receives_codes: true, chat_id: GROUP, message_thread_id: '9', revision: 'rev-codes', ...fields });
+  const junk = (fields = {}) => destination({ id: JUNK, name: 'Junk', is_default: false, receives_junk: true, chat_id: '-100555', revision: 'rev-junk', ...fields });
+  const plain = i => ({ ...mail, id: `p${i}`, subject: `Plain ${i}`, snippet: 'Lunch on Friday?' });
+  const spam = { id: 'j1', accountId: 'acct-1', folder: 'INBOX', uid: 51, messageId: '<offer-1@spam.example>', fromName: 'Deals', fromEmail: 'deals@spam.example', subject: 'You won', snippet: 'Claim your prize now.' };
+  const pushed = () => query.mock.calls.filter(([sql]) => sql.includes('INSERT INTO telegram_pushes')).map(([, params]) => params);
+  beforeEach(() => {
+    getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
+  });
+
+  it('records the destination once Telegram accepted the notification', async () => {
+    await send([plain(1)]);
+    expect(pushed()).toEqual([['p1', DEFAULT_ID]]);
+  });
+  it('records nothing when Telegram refused it', async () => {
+    fetchMock.mockResolvedValue(fail(400));
+    await send([plain(1)]);
+    expect(pushed()).toEqual([]);
+  });
+  it('records each destination a message reached', async () => {
+    dests = [destination(), destination({ id: VIP_ID, is_default: false, chat_id: '43', revision: 'rev-vip' })];
+    await send([plain(1)], [[{}, { destinationId: VIP_ID }]]);
+    expect(pushed()).toEqual(expect.arrayContaining([['p1', DEFAULT_ID], ['p1', VIP_ID]]));
+    expect(pushed()).toHaveLength(2);
+  });
+  it('records none of the mail counted in one message', async () => {
+    dests = [destination({ batch_limit: 1 })];
+    await send([plain(1), plain(2), plain(3)]);
+    expect(pushed()).toEqual([['p3', DEFAULT_ID]]);
+  });
+  it('records the code destination for mail that went only to the code topic', async () => {
+    dests = [destination({ chat_id: GROUP }), codes()];
+    await send([mail]);
+    expect(pushed()).toEqual([['m1', CODES]]);
+  });
+  it('records the destination code mail fell back to, not the code topic that refused it', async () => {
+    fetchMock.mockImplementation(async (url, init) => (JSON.parse(init.body).message_thread_id === 9 ? fail(400, { description: 'Bad Request: message thread not found' }) : ok()));
+    dests = [destination({ chat_id: GROUP }), codes()];
+    await send([mail]);
+    expect(pushed()).toEqual([['m1', DEFAULT_ID]]);
+  });
+  it('records the junk destination for mail judged spam, and none of the junk mail counted', async () => {
+    dests = [destination(), junk({ batch_limit: 1 })];
+    const many = [1, 2, 3].map(i => ({ ...spam, id: `j${i}`, uid: 50 + i, messageId: `<offer-${i}@spam.example>` }));
+    await notifyTelegramJunk({ userId: 'u1', accountName: 'Gmail', source: 'verdict', messages: many });
+    expect(pushed()).toEqual([['j3', JUNK]]);
+  });
+  it('logs a record that fails and still delivers', async () => {
+    query.mockImplementation(async (sql, params) => {
+      if (sql.includes('INSERT INTO telegram_pushes')) throw new Error('db down');
+      return { rows: sql.includes('JOIN users') ? [{ ...row, ...prefs }] : sql.includes('FROM telegram_destinations WHERE id = $1') ? [row].filter(d => d.id === params[0]) : [] };
+    });
+    const { deliveries } = await send([plain(1)]);
+    expect(deliveries).toEqual([expect.objectContaining({ messageId: 'p1', sent: [{ message_id: 1 }] })]);
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('db down'));
   });
 });

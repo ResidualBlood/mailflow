@@ -253,6 +253,7 @@ export function publicDestination(row) {
     tokenConfigured: !!row.bot_token, chatId: row.chat_id || '',
     threadId: row.message_thread_id == null ? null : Number(row.message_thread_id),
     excerptLength: row.excerpt_length, splitLong: row.split_long, batchLimit: row.batch_limit, markReadAfterPush: row.mark_read_after_push,
+    archiveAfterDays: row.archive_after_days ?? null,
     failures: row.failures ?? 0, lastError: row.last_error || null,
   };
 }
@@ -276,6 +277,7 @@ const FIELDS = {
   splitLong: ['split_long', v => typeof v === 'boolean', 'Invalid Telegram settings'],
   batchLimit: ['batch_limit', v => Number.isInteger(v) && v >= 1 && v <= 20, 'Messages per sync must be a whole number from 1 to 20'],
   markReadAfterPush: ['mark_read_after_push', v => typeof v === 'boolean', 'Invalid Telegram settings'],
+  archiveAfterDays: ['archive_after_days', v => v === null || (Number.isInteger(v) && v >= 1 && v <= 3650), 'Archive after must be a whole number of days from 1 to 3650'],
   isDefault: [null, v => typeof v === 'boolean', 'Invalid Telegram settings'],
   receivesCodes: ['receives_codes', v => typeof v === 'boolean', 'Invalid Telegram settings'],
   receivesJunk: ['receives_junk', v => typeof v === 'boolean', 'Invalid Telegram settings'],
@@ -480,6 +482,18 @@ async function markReadAfterPush(userId, row, message, sent) {
     await getMailEngine().markReadAfterPush(message.id);
   } catch (err) {
     console.warn(`Telegram destination ${row.id}: marking message ${message.id} read after its push failed: ${err.message}`);
+  }
+}
+
+// Where each message's own notification was accepted, which the daily auto-archive goes by
+// (telegramAutoArchive.js). A failure is logged and never holds up the push.
+async function recordPush(row, message, sent) {
+  if (!sent.length || !message.id) return;
+  try {
+    await query(`INSERT INTO telegram_pushes (message_id, destination_id) VALUES ($1, $2)
+      ON CONFLICT (message_id, destination_id) DO UPDATE SET delivered_at = NOW()`, [message.id, row.id]);
+  } catch (err) {
+    console.warn(`Telegram destination ${row.id}: recording the push of message ${message.id} failed: ${err.message}`);
   }
 }
 
@@ -848,13 +862,14 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
     else console.info(`Telegram notification for message ${message.id} reached destination ${row.id} after ${elapsed} ms`);
     const recorded = cancelled ? null : recordDelivery(row.id, row.revision, error || null);
     const marked = markReadAfterPush(userId, row, message, sent);
+    const pushed = recordPush(row, message, sent);
     const result = { destinationId: row.id, messageId: message.id, sent, ...(error ? { error } : {}) };
     if (reportRefusal && refusedForGood({ sent, cancelled, status })) {
       await recorded;
       return { ...result, refused: true };
     }
     const ai = sent.length ? await followUp(target, item, content, fields, sent) : {};
-    await Promise.all([recorded, marked]);
+    await Promise.all([recorded, marked, pushed]);
     return { ...result, ...ai };
   };
 
@@ -964,6 +979,7 @@ export async function notifyTelegramJunk({ userId, accountName, source, messages
       else console.info(`Telegram junk notification for message ${message.id} reached destination ${row.id} after ${Date.now() - started} ms`);
       if (!cancelled) await recordDelivery(row.id, row.revision, error || null);
       await markReadAfterPush(userId, row, message, sent);
+      await recordPush(row, message, sent);
       const result = { destinationId: row.id, messageId: message.id, sent, ...(error ? { error } : {}) };
       return role === 'code' && refusedForGood({ sent, cancelled, status }) ? { ...result, refused: true } : result;
     };

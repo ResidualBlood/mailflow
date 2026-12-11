@@ -12,6 +12,7 @@ const errorKeys = {
   'Invalid bot source': 'telegram.errors.botSource',
   'Excerpt length must be a whole number from 0 to 3000': 'telegram.errors.excerptLength',
   'Messages per sync must be a whole number from 1 to 20': 'telegram.errors.batchLimit',
+  'Archive after must be a whole number of days from 1 to 3650': 'telegram.errors.archiveAfterDays',
   'Too many Telegram destinations': 'telegram.errors.tooMany',
   'Make another destination the default before deleting this one': 'telegram.errors.deleteDefault',
   'Telegram destination not found': 'telegram.errors.notFound',
@@ -45,8 +46,8 @@ export function parseTopicLink(text) {
   return { chatId: `-100${match[1]}`, threadId: Number(match[2]) };
 }
 
-const NEW_DESTINATION = { id: null, name: '', isDefault: false, enabled: true, tokenConfigured: false, chatId: '', threadId: null, excerptLength: 1500, splitLong: true, batchLimit: 5, markReadAfterPush: false, failures: 0, lastError: null };
-const formOf = d => ({ name: d.name, enabled: d.enabled, token: '', chatId: d.chatId, threadId: d.threadId == null ? '' : String(d.threadId), excerptLength: String(d.excerptLength), splitLong: d.splitLong, batchLimit: String(d.batchLimit), markReadAfterPush: !!d.markReadAfterPush });
+const NEW_DESTINATION = { id: null, name: '', isDefault: false, enabled: true, tokenConfigured: false, chatId: '', threadId: null, excerptLength: 1500, splitLong: true, batchLimit: 5, markReadAfterPush: false, archiveAfterDays: null, failures: 0, lastError: null };
+const formOf = d => ({ name: d.name, enabled: d.enabled, token: '', chatId: d.chatId, threadId: d.threadId == null ? '' : String(d.threadId), excerptLength: String(d.excerptLength), splitLong: d.splitLong, batchLimit: String(d.batchLimit), markReadAfterPush: !!d.markReadAfterPush, archiveAfterDays: d.archiveAfterDays == null ? '' : String(d.archiveAfterDays) });
 
 function DestinationEditor({ destination, bots = [], onSaved, onRemoved, onCancel }) {
   const { t } = useTranslation();
@@ -86,6 +87,8 @@ function DestinationEditor({ destination, bots = [], onSaved, onRemoved, onCance
     if (creating || form.splitLong !== destination.splitLong) out.splitLong = form.splitLong;
     if (creating || form.markReadAfterPush !== !!destination.markReadAfterPush) out.markReadAfterPush = form.markReadAfterPush;
     if (creating || Number(form.batchLimit) !== destination.batchLimit) out.batchLimit = Number(form.batchLimit);
+    const archiveAfterDays = form.archiveAfterDays.trim() === '' ? null : Number(form.archiveAfterDays);
+    if (creating || archiveAfterDays !== (destination.archiveAfterDays ?? null)) out.archiveAfterDays = archiveAfterDays;
     return out;
   };
   const save = () => run(async () => {
@@ -99,7 +102,9 @@ function DestinationEditor({ destination, bots = [], onSaved, onRemoved, onCance
   }, t('webhooks.testSent'));
   const makeDefault = () => run(async () => onSaved(await api.telegram.update(destination.id, { isDefault: true })));
   const remove = () => run(async () => { await api.telegram.remove(destination.id); onRemoved(destination.id); });
-  const missing = badLink || (form.enabled && ((!botFrom && !form.token.trim() && !destination.tokenConfigured) || !form.chatId.trim()));
+  const days = form.archiveAfterDays.trim();
+  const badDays = days !== '' && !(/^\d+$/.test(days) && Number(days) >= 1 && Number(days) <= 3650);
+  const missing = badLink || badDays || (form.enabled && ((!botFrom && !form.token.trim() && !destination.tokenConfigured) || !form.chatId.trim()));
   return <div data-destination={destination.id || 'new'} style={{ border: '1px solid var(--border)', borderRadius: 9, padding: 16, marginBottom: 14 }}>
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
       <strong style={{ fontSize: 14, color: 'var(--text-primary)' }}>{creating ? t('telegram.newDestination') : destination.name}</strong>
@@ -131,6 +136,9 @@ function DestinationEditor({ destination, bots = [], onSaved, onRemoved, onCance
       <p style={{ ...helpStyle, margin: '-6px 0 14px' }}>{t('telegram.limitsHelp')}</p>
       <Check label={t('telegram.splitLong')} checked={form.splitLong} onChange={v => set('splitLong', v)} />
       <Check label={t('telegram.markReadAfterPush')} desc={t('telegram.markReadAfterPushHelp')} checked={form.markReadAfterPush} onChange={v => set('markReadAfterPush', v)} />
+      <Field label={t('telegram.archiveAfterDays')}><input type="number" min={1} max={3650} step={1} style={fieldStyle} value={form.archiveAfterDays} onChange={e => set('archiveAfterDays', e.target.value)} /></Field>
+      {badDays && <p role="alert" style={{ fontSize: 12, color: 'var(--red)', margin: '-6px 0 10px' }}>{t('telegram.errors.archiveAfterDays')}</p>}
+      <p style={{ ...helpStyle, margin: '-6px 0 14px' }}>{t('telegram.archiveAfterDaysHelp')}</p>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <ActionButton primary disabled={busy || !dirty || !form.name.trim() || missing} onClick={save}>{busy ? t('common.saving') : t('common.save')}</ActionButton>
         {creating && <ActionButton disabled={busy} onClick={onCancel}>{t('common.cancel')}</ActionButton>}

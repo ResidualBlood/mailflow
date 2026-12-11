@@ -7,6 +7,9 @@ export const OPENAI_MODELS_URL = 'https://developers.openai.com/api/docs/models'
 // What the server sends back in place of a stored secret (the API key, an extra header's value).
 export const MASKED_SECRET = '••••••••';
 export const MAX_EXTRA_HEADERS = 10;
+// Kept in sync with AUTO_SUMMARY_DEFAULTS and AUTO_SUMMARY_LIMITS in backend/src/services/aiProvider.js.
+export const AUTO_SUMMARY_DEFAULTS = Object.freeze({ maxTokens: 2048, timeoutSeconds: 60 });
+export const AUTO_SUMMARY_LIMITS = Object.freeze({ maxTokens: [64, 16_384], timeoutSeconds: [5, 300] });
 
 export const AI_CONNECTION_METHOD_OPTIONS = [
   { value: AI_CONNECTION_METHOD_API, labelKey: 'admin.ai.connectionMethodApi' },
@@ -21,6 +24,17 @@ const ACCOUNT_PROVIDERS = new Set(AI_ACCOUNT_PROVIDER_OPTIONS.map(({ value }) =>
 
 function cleanString(value) {
   return typeof value === 'string' ? value.trim() : '';
+}
+
+function normalizeAutoSummary(value) {
+  const source = value && typeof value === 'object' ? value : {};
+  return Object.fromEntries(Object.entries(AUTO_SUMMARY_DEFAULTS).map(([key, fallback]) => [
+    key, typeof source[key] === 'number' && Number.isFinite(source[key]) ? source[key] : fallback,
+  ]));
+}
+
+export function autoSummaryValid(autoSummary = {}) {
+  return Object.entries(AUTO_SUMMARY_LIMITS).every(([key, [min, max]]) => Number.isInteger(autoSummary[key]) && autoSummary[key] >= min && autoSummary[key] <= max);
 }
 
 function cleanBaseUrl(value) {
@@ -100,6 +114,7 @@ export function normalizeAiForm(raw = {}) {
       compose: raw.features?.compose !== false,
       summarize: raw.features?.summarize !== false,
     },
+    autoSummary: normalizeAutoSummary(raw.autoSummary),
     newUsersEnabled: raw.newUsersEnabled !== false,
   };
 }
@@ -114,6 +129,7 @@ export function selectAiConnectionMethod(form, connectionMethod) {
 export function isAiFormValid(form = {}) {
   if (!CONNECTION_METHODS.has(form.connectionMethod)) return false;
   if (form.enabled === false) return true;
+  if (form.autoSummary && !autoSummaryValid(form.autoSummary)) return false;
   if (form.connectionMethod === AI_CONNECTION_METHOD_API) {
     return !!cleanBaseUrl(form.apiKeyConfig?.baseUrl) && !!cleanString(form.apiKeyConfig?.model);
   }
@@ -145,6 +161,7 @@ export function buildAiSavePayload(form = {}) {
     },
     chatgptConfig: normalized.chatgptConfig,
     features: normalized.features,
+    autoSummary: normalized.autoSummary,
     newUsersEnabled: normalized.newUsersEnabled,
   };
 }

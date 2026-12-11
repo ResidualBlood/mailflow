@@ -18,6 +18,7 @@ import {
   AI_CONNECTION_METHOD_OPTIONS,
   AI_PROVIDER_API_KEY,
   AI_PROVIDER_CHATGPT,
+  AUTO_SUMMARY_LIMITS,
   MAX_EXTRA_HEADERS,
   OPENAI_MODELS_URL,
   buildAiSavePayload,
@@ -55,6 +56,7 @@ import PasswordInput from './PasswordInput.jsx';
 import ApiTokensSection from './ApiTokensSection.jsx';
 import WebhookSettings, { AdminWebhookSettings } from './WebhookSettings.jsx';
 import TelegramSettings from './TelegramSettings.jsx';
+import RuleNotifyOptions from './RuleNotifyOptions.jsx';
 import ToggleRow from './SettingsToggleRow.jsx';
 
 // ─── Shared field component ───────────────────────────────────────────────────
@@ -4203,6 +4205,17 @@ function AISection() {
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>{t('admin.ai.features')}</div>
             {toggle(t('admin.ai.featureCompose'), form.features.compose, () => setForm(f => ({ ...f, features: { ...f.features, compose: !f.features.compose } })))}
             {toggle(t('admin.ai.featureSummarize'), form.features.summarize, () => setForm(f => ({ ...f, features: { ...f.features, summarize: !f.features.summarize } })))}
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '16px 0 8px' }}>{t('admin.ai.autoSummary')}</div>
+            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+              {[['maxTokens', 'admin.ai.autoSummaryMaxTokens', AUTO_SUMMARY_LIMITS.maxTokens], ['timeoutSeconds', 'admin.ai.autoSummaryTimeout', AUTO_SUMMARY_LIMITS.timeoutSeconds]].map(([key, labelKey, [min, max]]) => (
+                <label key={key} style={{ flex: '1 1 180px', fontSize: 12, color: 'var(--text-secondary)' }}>
+                  {t(labelKey)}
+                  <input type="number" min={min} max={max} style={{ ...inputStyle, marginTop: 5 }} value={Number.isFinite(form.autoSummary[key]) ? form.autoSummary[key] : ''}
+                    onChange={e => { const value = e.target.value === '' ? NaN : Number(e.target.value); setForm(f => ({ ...f, autoSummary: { ...f.autoSummary, [key]: value } })); }} />
+                </label>
+              ))}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 6, lineHeight: 1.4 }}>{t('admin.ai.autoSummaryHint')}</div>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '16px 0 8px' }}>{t('admin.ai.access')}</div>
             {toggle(t('admin.ai.newUsersEnabled'), form.newUsersEnabled, () => setForm(f => ({ ...f, newUsersEnabled: !f.newUsersEnabled })))}
             <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: -4, lineHeight: 1.4 }}>{t('admin.ai.newUsersEnabledHint')}</div>
@@ -6138,7 +6151,7 @@ function AboutTab() {
 // ─── Rules Tab ────────────────────────────────────────────────────────────────
 function RulesTab() {
   const { t } = useTranslation();
-  const { accounts, folders: storeFolders, setFolders, rulesPreFill, setRulesPreFill } = useStore();
+  const { accounts, folders: storeFolders, setFolders, rulesPreFill, setRulesPreFill, aiActions } = useStore();
   const [rules, setRules] = useState([]);
   const [loading, setLoading] = useState(true);
   const [formMode, setFormMode] = useState(null); // null | 'add' | 'edit'
@@ -6428,6 +6441,7 @@ function RulesTab() {
       if (a.type === 'move' && a.value) return `${labels.move} → ${a.value}`;
       if (a.type === 'apply_label' && a.value) return `${labels.apply_label} → ${a.value}`;
       if (a.type === 'set_category' && a.value) return `${labels.set_category} → ${t(`messageList.categories.${a.value}`)}`;
+      if (a.type === 'notify' && a.label) return `${labels.notify} → ${a.label}`;
       return labels[a.type] || a.type;
     }).join(', ');
   }
@@ -6672,6 +6686,14 @@ function RulesTab() {
                   <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginLeft: 22, marginTop: 2 }}>
                     {t('admin.rules.actionNotifyHint')}
                   </div>
+                )}
+                {type === 'notify' && checked && (
+                  <RuleNotifyOptions
+                    action={fd.actions.find(action => action.type === 'notify')}
+                    aiActions={aiActions}
+                    inputStyle={inputStyle}
+                    onChange={next => setFormData(prev => ({ ...prev, actions: prev.actions.map(action => action.type === 'notify' ? next : action) }))}
+                  />
                 )}
                 {type === 'apply_label' && checked && (
                   <input

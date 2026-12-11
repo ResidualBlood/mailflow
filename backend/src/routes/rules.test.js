@@ -3,8 +3,10 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('../services/db.js', () => ({ query: vi.fn() }));
 vi.mock('../middleware/auth.js', () => ({ requireAuth: vi.fn() }));
 
+import { query } from '../services/db.js';
 import {
   normalizeActions,
+  notifyDestinationError,
   validateActions,
   validateConditions,
 } from './rules.js';
@@ -191,5 +193,41 @@ describe('apply_label actions (D#751)', () => {
       { type: 'archive', value: '' },
       { type: 'apply_label', value: 'Other' },
     ])).toEqual([{ type: 'apply_label', value: 'Receipt' }, { type: 'archive', value: '' }]);
+  });
+});
+
+describe('notify actions with Telegram settings', () => {
+  const DEST = '6f1c1a2e-3b4d-4c5e-8f90-123456789abc';
+
+  it('keeps the given settings, trimmed, and drops blank ones and the global default', () => {
+    expect(normalizeActions([{ type: 'notify', value: '', destinationId: ` ${DEST} `, ai: 'off', aiActionId: 'act-1', label: ' VIP ' }]))
+      .toEqual([{ type: 'notify', destinationId: DEST, ai: 'off', aiActionId: 'act-1', label: 'VIP' }]);
+    expect(normalizeActions([{ type: 'notify', value: '', destinationId: '', ai: 'global', aiActionId: '', label: '  ' }]))
+      .toEqual([{ type: 'notify' }]);
+  });
+
+  it('accepts a plain notify and well-formed settings', () => {
+    expect(validateActions(normalizeActions([{ type: 'notify', value: '' }]))).toBeNull();
+    expect(validateActions([{ type: 'notify', destinationId: DEST, ai: 'on', aiActionId: 'act-1', label: 'Research' }])).toBeNull();
+  });
+
+  it('rejects malformed settings', () => {
+    for (const bad of [
+      { destinationId: 'not-a-uuid' }, { destinationId: 42 }, { ai: 'sometimes' }, { aiActionId: 'x'.repeat(65) },
+      { aiActionId: 7 }, { label: 'x'.repeat(61) }, { label: 'two\nlines' },
+    ]) {
+      expect(validateActions([{ type: 'notify', ...bad }]), JSON.stringify(bad)).toBeTruthy();
+    }
+  });
+
+  it('only allows the user\'s own destinations', async () => {
+    query.mockResolvedValueOnce({ rows: [] });
+    expect(await notifyDestinationError('u1', [{ type: 'notify', destinationId: DEST }])).toBe('Notify action Telegram destination not found');
+    expect(query).toHaveBeenLastCalledWith(expect.stringContaining('user_id = $1'), ['u1', [DEST]]);
+    query.mockResolvedValueOnce({ rows: [{ id: DEST }] });
+    expect(await notifyDestinationError('u1', [{ type: 'notify', destinationId: DEST }])).toBeNull();
+    query.mockClear();
+    expect(await notifyDestinationError('u1', [{ type: 'notify' }, { type: 'star' }])).toBeNull();
+    expect(query).not.toHaveBeenCalled();
   });
 });

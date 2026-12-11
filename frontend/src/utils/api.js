@@ -199,9 +199,10 @@ export const api = {
   },
   telegram: {
     get: () => request('GET', '/telegram'),
-    save: data => request('PUT', '/telegram', data),
-    test: () => request('POST', '/telegram/test'),
-    remove: () => request('DELETE', '/telegram'),
+    create: data => request('POST', '/telegram/destinations', data),
+    update: (id, data) => request('PUT', `/telegram/destinations/${encodeURIComponent(id)}`, data),
+    test: id => request('POST', `/telegram/destinations/${encodeURIComponent(id)}/test`),
+    remove: id => request('DELETE', `/telegram/destinations/${encodeURIComponent(id)}`),
   },
   get: (path) => request('GET', path),
   post: (path, body, extraHeaders) => request('POST', path, body, extraHeaders),

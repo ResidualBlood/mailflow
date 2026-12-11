@@ -122,6 +122,22 @@ function pollerFixture(overrides = {}) {
   };
 }
 
+describe('automatic summary limits', () => {
+  it('keeps saved limits, fills in the defaults for settings saved before them, and sends both', () => {
+    const form = normalizeAiForm({ provider: 'api-key', apiKeyConfig: { baseUrl: 'https://api.example/v1', model: 'm' }, autoSummary: { maxTokens: 4096 } });
+    assert.deepEqual(form.autoSummary, { maxTokens: 4096, timeoutSeconds: 60 });
+    assert.deepEqual(buildAiSavePayload(form).autoSummary, { maxTokens: 4096, timeoutSeconds: 60 });
+    assert.equal(isAiFormValid(form), true);
+  });
+
+  it('refuses to save limits out of range or not whole numbers', () => {
+    const form = normalizeAiForm({ provider: 'api-key', apiKeyConfig: { baseUrl: 'https://api.example/v1', model: 'm' } });
+    for (const autoSummary of [{ maxTokens: 10, timeoutSeconds: 60 }, { maxTokens: 2048, timeoutSeconds: 301 }, { maxTokens: NaN, timeoutSeconds: 60 }, { maxTokens: 2048.5, timeoutSeconds: 60 }]) {
+      assert.equal(isAiFormValid({ ...form, autoSummary }), false, JSON.stringify(autoSummary));
+    }
+  });
+});
+
 describe('normalizeAiForm', () => {
   it('requires a new configuration to choose a connection method first', () => {
     assert.deepEqual(normalizeAiForm(), {
@@ -131,6 +147,7 @@ describe('normalizeAiForm', () => {
       apiKeyConfig: { baseUrl: '', apiKey: '', model: '', extraHeaders: [] },
       chatgptConfig: { model: 'gpt-5.6-luna' },
       features: { compose: true, summarize: true },
+      autoSummary: { maxTokens: 2048, timeoutSeconds: 60 },
       newUsersEnabled: true,
     });
   });
@@ -149,6 +166,7 @@ describe('normalizeAiForm', () => {
       apiKeyConfig: { baseUrl: 'http://ollama:11434/v1', apiKey: '••••••••', model: 'llama3', extraHeaders: [] },
       chatgptConfig: { model: 'gpt-5.6-luna' },
       features: { compose: false, summarize: true },
+      autoSummary: { maxTokens: 2048, timeoutSeconds: 60 },
       newUsersEnabled: true,
     });
   });
@@ -166,6 +184,7 @@ describe('normalizeAiForm', () => {
       apiKeyConfig: { baseUrl: 'https://api.example/v1', apiKey: '••••••••', model: 'fallback', extraHeaders: [] },
       chatgptConfig: { model: 'gpt-5.4' },
       features: { compose: true, summarize: true },
+      autoSummary: { maxTokens: 2048, timeoutSeconds: 60 },
       newUsersEnabled: true,
     });
   });
@@ -281,6 +300,7 @@ describe('buildAiSavePayload', () => {
       apiKeyConfig: { baseUrl: 'https://api.example/v1', apiKey: '••••••••', model: 'fallback', extraHeaders: [] },
       chatgptConfig: { model: 'gpt-5.4-mini' },
       features: { compose: true, summarize: true },
+      autoSummary: { maxTokens: 2048, timeoutSeconds: 60 },
       newUsersEnabled: true,
     });
     assert.equal('connectionMethod' in payload, false);
@@ -302,6 +322,7 @@ describe('buildAiSavePayload', () => {
       apiKeyConfig: { baseUrl: 'https://api.example/v1', apiKey: '••••••••', model: 'fallback', extraHeaders: [] },
       chatgptConfig: { model: 'gpt-5.4-mini' },
       features: { compose: true, summarize: true },
+      autoSummary: { maxTokens: 2048, timeoutSeconds: 60 },
       newUsersEnabled: true,
     });
     assert.equal('connectionMethod' in buildAiSavePayload(accountForm), false);

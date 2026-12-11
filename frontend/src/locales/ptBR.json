@@ -1181,7 +1181,19 @@
       "running": "Executando…",
       "runResult": "Concluído — {{matched}} de {{processed}} mensagens corresponderam",
       "runStarted": "Executando em segundo plano — você será notificado quando terminar",
-      "runError": "Falha ao executar as regras"
+      "runError": "Falha ao executar as regras",
+      "notifyDestination": "Destino do Telegram",
+      "notifyDestinationDefault": "Destino padrão",
+      "notifyDestinationMissing": "Destino excluído (o padrão é usado)",
+      "notifyAi": "Resumo de IA",
+      "notifyAiGlobal": "Conforme as configurações de IA",
+      "notifyAiOn": "Sempre (marcado se indisponível)",
+      "notifyAiOff": "Nunca",
+      "notifyAiAction": "Ação de IA",
+      "notifyAiActionNone": "Resumo de uma linha",
+      "notifyAiActionMissing": "Ação excluída (é usado um resumo de uma linha)",
+      "notifyLabel": "Rótulo",
+      "notifyLabelPlaceholder": "Exibido no início da mensagem do Telegram"
     },
     "blockList": {
       "description": "E-mails de remetentes bloqueados são movidos automaticamente para a lixeira.",
@@ -1817,7 +1829,11 @@
       "copied": "Copiado",
       "copyFailed": "Não foi possível copiar o código.",
       "openAuthorization": "Abrir página de autorização",
-      "deviceExpires": "O código expira às {{time}}."
+      "deviceExpires": "O código expira às {{time}}.",
+      "autoSummary": "Resumos automáticos",
+      "autoSummaryMaxTokens": "Limite de saída das ações de IA (tokens)",
+      "autoSummaryTimeout": "Tempo limite (segundos)",
+      "autoSummaryHint": "Vale quando uma regra da caixa de entrada executa uma ação de IA para uma notificação do Telegram; resumos de uma linha mantêm seu limite curto. Uma notificação cujo resumo esgota o tempo é enviada sem ele."
     },
     "aiActions": {
       "description": "Crie suas próprias ações de IA. Elas aparecem no menu de IA ao ler uma mensagem, junto com Resumir. O prompt de cada ação é aplicado ao conteúdo da mensagem.",
@@ -2614,22 +2630,45 @@
   },
   "telegram": {
     "title": "Notificações do Telegram",
-    "description": "Envia cada nova mensagem para um chat do Telegram pelo seu próprio bot: conta, remetente, assunto, um breve trecho, qualquer código de verificação e, quando resumos com IA estiverem disponíveis, um resumo de uma linha. Regras da caixa de entrada que silenciam uma mensagem também a silenciam aqui. O trecho e o resumo contêm o conteúdo da mensagem.",
-    "enable": "Ativar notificações do Telegram",
+    "description": "Envia os novos e-mails para chats do Telegram pelos seus próprios bots: conta, remetente, assunto, um trecho, qualquer código de verificação e, quando a IA está disponível, um resumo. Os e-mails vão para o destino padrão, a menos que a ação “Notificar-me” de uma regra da caixa de entrada os envie para outro; regras que silenciam uma mensagem também a silenciam aqui. O trecho e o resumo contêm o conteúdo da mensagem.",
+    "enable": "Enviar notificações para este destino",
     "token": "Token do bot",
     "chatId": "ID do chat",
     "chatIdHelp": "Crie um bot com o @BotFather, envie uma mensagem para ele e informe seu ID de chat numérico (ou @nomedocanal para um canal em que o bot possa publicar).",
     "saved": "Configurações do Telegram salvas.",
-    "remove": "Excluir configuração do Telegram",
-    "removeConfirm": "Excluir esta configuração do Telegram? As notificações vão parar e o token do bot e o ID do chat salvos serão removidos.",
-    "removed": "Token do bot e ID do chat salvos removidos.",
+    "remove": "Excluir destino",
+    "removeConfirm": "Excluir este destino? O token do bot e o ID do chat salvos serão removidos, e as regras que enviam para cá usarão o destino padrão.",
+    "removed": "Destino excluído.",
     "errors": {
       "token": "Digite o token do bot exatamente como o @BotFather mostra.",
       "chatId": "Digite um ID de chat numérico ou um @nomedocanal.",
       "tokenRequired": "Digite um token de bot antes de ativar as notificações do Telegram.",
       "chatIdRequired": "Digite um ID de chat antes de ativar as notificações do Telegram.",
-      "disabled": "As notificações do Telegram estão desativadas. Ative e salve primeiro.",
-      "delivery": "O Telegram não aceitou a mensagem: {{detail}}"
-    }
+      "disabled": "Este destino está desativado. Ative-o e salve primeiro.",
+      "delivery": "O Telegram não aceitou a mensagem: {{detail}}",
+      "name": "Digite um nome com no máximo 60 caracteres.",
+      "excerptLength": "Digite um tamanho de trecho entre 0 e 3000.",
+      "batchLimit": "Digite um número de mensagens entre 1 e 20.",
+      "tooMany": "Você pode adicionar no máximo 20 destinos.",
+      "deleteDefault": "Torne outro destino o padrão antes de excluir este.",
+      "notFound": "Este destino não existe mais. Recarregue a página.",
+      "threadId": "Digite o ID do tópico como um número inteiro positivo.",
+      "topicLink": "Isso não é um link de tópico. Use https://t.me/c/<chat>/<tópico>."
+    },
+    "name": "Nome do destino",
+    "default": "Padrão",
+    "makeDefault": "Tornar padrão",
+    "add": "Adicionar destino",
+    "newDestination": "Novo destino",
+    "empty": "Ainda não há destinos do Telegram. Adicione um para começar a receber notificações.",
+    "excerptLength": "Tamanho do trecho (caracteres)",
+    "batchLimit": "Mensagens por sincronização",
+    "limitsHelp": "Um tamanho de trecho 0 omite o trecho. Quando uma sincronização traz mais e-mails que o limite de mensagens, é enviada uma contagem seguida das mensagens mais recentes.",
+    "splitLong": "Dividir mensagens longas em partes",
+    "threadId": "ID do tópico (opcional)",
+    "threadIdHelp": "Para um grupo com tópicos: cole um link de tópico (https://t.me/c/…/…) no ID do chat para preencher ambos, ou digite o ID do tópico. Deixe vazio para o chat principal.",
+    "codeDestination": "Destino dos códigos de verificação",
+    "codeDestinationNone": "Nenhum destino",
+    "codeDestinationHelp": "E-mails com um código de verificação também são enviados para cá. Um e-mail que já vai para o mesmo chat e tópico é enviado uma única vez."
   }
 }

@@ -1181,7 +1181,19 @@
       "subTabRules": "Règles",
       "subTabBlockList": "Liste de blocage",
       "actionMoveSelectFolder": "Sélectionner un dossier…",
-      "actionMoveRequiresAccount": "Nécessite un compte spécifique"
+      "actionMoveRequiresAccount": "Nécessite un compte spécifique",
+      "notifyDestination": "Destination Telegram",
+      "notifyDestinationDefault": "Destination par défaut",
+      "notifyDestinationMissing": "Destination supprimée (celle par défaut est utilisée)",
+      "notifyAi": "Résumé IA",
+      "notifyAiGlobal": "Selon les réglages IA",
+      "notifyAiOn": "Toujours (signalé si indisponible)",
+      "notifyAiOff": "Jamais",
+      "notifyAiAction": "Action IA",
+      "notifyAiActionNone": "Résumé en une ligne",
+      "notifyAiActionMissing": "Action supprimée (un résumé en une ligne est utilisé)",
+      "notifyLabel": "Étiquette",
+      "notifyLabelPlaceholder": "Affichée en tête du message Telegram"
     },
     "blockList": {
       "description": "Les e-mails des expéditeurs bloqués sont automatiquement déplacés vers la corbeille.",
@@ -1817,7 +1829,11 @@
       "copied": "Copié",
       "copyFailed": "Impossible de copier le code.",
       "openAuthorization": "Ouvrir la page d’autorisation",
-      "deviceExpires": "Le code expire à {{time}}."
+      "deviceExpires": "Le code expire à {{time}}.",
+      "autoSummary": "Résumés automatiques",
+      "autoSummaryMaxTokens": "Limite de sortie des actions IA (jetons)",
+      "autoSummaryTimeout": "Délai maximal (secondes)",
+      "autoSummaryHint": "S’applique quand une règle de réception exécute une action IA pour une notification Telegram ; les résumés en une ligne gardent leur limite courte. Une notification dont le résumé dépasse le délai est envoyée sans lui."
     },
     "aiActions": {
       "description": "Créez vos propres actions IA. Elles apparaissent dans le menu IA lors de la lecture d'un message, à côté de Résumer. Le prompt de chaque action est appliqué au contenu du message.",
@@ -2614,22 +2630,45 @@
   },
   "telegram": {
     "title": "Notifications Telegram",
-    "description": "Envoie chaque nouveau message vers une conversation Telegram via votre propre bot : compte, expéditeur, objet, court extrait, code de vérification éventuel et, si les résumés IA sont disponibles, un résumé d’une ligne. Les règles de boîte de réception qui rendent un message silencieux s’appliquent aussi ici. L’extrait et le résumé contiennent le contenu du message.",
-    "enable": "Activer les notifications Telegram",
+    "description": "Envoie les nouveaux messages vers des discussions Telegram via vos propres bots : compte, expéditeur, objet, un extrait, un code de vérification éventuel et, si l’IA est disponible, un résumé. Les messages vont à la destination par défaut, sauf si l’action « M’avertir » d’une règle de réception les envoie ailleurs ; les règles qui rendent un message silencieux le rendent aussi silencieux ici. L’extrait et le résumé contiennent le contenu du message.",
+    "enable": "Envoyer les notifications à cette destination",
     "token": "Jeton du bot",
     "chatId": "ID de conversation",
     "chatIdHelp": "Créez un bot avec @BotFather, envoyez-lui un message, puis saisissez votre ID de conversation numérique (ou @nomducanal pour un canal où le bot peut publier).",
     "saved": "Paramètres Telegram enregistrés.",
-    "remove": "Supprimer la configuration Telegram",
-    "removeConfirm": "Supprimer cette configuration Telegram ? Les notifications s’arrêteront, et le jeton du bot et l’ID de conversation enregistrés seront supprimés.",
-    "removed": "Jeton du bot et ID de conversation enregistrés supprimés.",
+    "remove": "Supprimer la destination",
+    "removeConfirm": "Supprimer cette destination ? Le jeton du bot et l’ID de discussion enregistrés seront supprimés, et les règles qui envoient ici utiliseront la destination par défaut.",
+    "removed": "Destination supprimée.",
     "errors": {
       "token": "Saisissez le jeton du bot exactement comme @BotFather l’affiche.",
       "chatId": "Saisissez un ID de conversation numérique ou un @nomducanal.",
       "tokenRequired": "Saisissez un jeton de bot avant d’activer les notifications Telegram.",
       "chatIdRequired": "Saisissez un ID de conversation avant d’activer les notifications Telegram.",
-      "disabled": "Les notifications Telegram sont désactivées. Activez-les et enregistrez d’abord.",
-      "delivery": "Telegram n’a pas accepté le message : {{detail}}"
-    }
+      "disabled": "Cette destination est désactivée. Activez-la et enregistrez-la d’abord.",
+      "delivery": "Telegram n’a pas accepté le message : {{detail}}",
+      "name": "Saisissez un nom de 60 caractères au plus.",
+      "excerptLength": "Saisissez une longueur d’extrait entre 0 et 3000.",
+      "batchLimit": "Saisissez un nombre de messages entre 1 et 20.",
+      "tooMany": "Vous pouvez ajouter au plus 20 destinations.",
+      "deleteDefault": "Définissez une autre destination par défaut avant de supprimer celle-ci.",
+      "notFound": "Cette destination n’existe plus. Rechargez la page.",
+      "threadId": "Saisissez l’ID du sujet sous forme d’entier positif.",
+      "topicLink": "Ce n’est pas un lien de sujet. Utilisez https://t.me/c/<discussion>/<sujet>."
+    },
+    "name": "Nom",
+    "default": "Par défaut",
+    "makeDefault": "Définir par défaut",
+    "add": "Ajouter une destination",
+    "newDestination": "Nouvelle destination",
+    "empty": "Aucune destination Telegram pour l’instant. Ajoutez-en une pour recevoir des notifications.",
+    "excerptLength": "Longueur de l’extrait (caractères)",
+    "batchLimit": "Messages par synchronisation",
+    "limitsHelp": "Une longueur d’extrait de 0 omet l’extrait. Quand une synchronisation apporte plus de messages que la limite, un décompte est envoyé, suivi des messages les plus récents.",
+    "splitLong": "Découper les longs messages en plusieurs parties",
+    "threadId": "ID du sujet (facultatif)",
+    "threadIdHelp": "Pour un groupe avec sujets : collez un lien de sujet (https://t.me/c/…/…) dans l’ID de discussion pour remplir les deux, ou saisissez l’ID du sujet. Laissez vide pour la discussion principale.",
+    "codeDestination": "Destination des codes de vérification",
+    "codeDestinationNone": "Aucune",
+    "codeDestinationHelp": "Les messages contenant un code de vérification sont aussi envoyés ici. Un message qui va déjà à la même discussion et au même sujet n’est envoyé qu’une fois."
   }
 }

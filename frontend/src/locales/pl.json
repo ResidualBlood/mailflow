@@ -1197,7 +1197,19 @@
       "running": "Uruchamianie…",
       "runResult": "Gotowe — {{matched}} z {{processed}} wiadomości pasuje",
       "runStarted": "Działa w tle — otrzymasz powiadomienie po zakończeniu",
-      "runError": "Nie udało się uruchomić reguł"
+      "runError": "Nie udało się uruchomić reguł",
+      "notifyDestination": "Miejsce docelowe Telegram",
+      "notifyDestinationDefault": "Domyślne miejsce docelowe",
+      "notifyDestinationMissing": "Usunięte miejsce (używane jest domyślne)",
+      "notifyAi": "Podsumowanie AI",
+      "notifyAiGlobal": "Jak w ustawieniach AI",
+      "notifyAiOn": "Zawsze (oznaczone, gdy niedostępne)",
+      "notifyAiOff": "Nigdy",
+      "notifyAiAction": "Akcja AI",
+      "notifyAiActionNone": "Podsumowanie w jednym wierszu",
+      "notifyAiActionMissing": "Usunięta akcja (używane jest podsumowanie w jednym wierszu)",
+      "notifyLabel": "Etykieta",
+      "notifyLabelPlaceholder": "Wyświetlana na początku wiadomości Telegram"
     },
     "blockList": {
       "description": "Wiadomości od zablokowanych nadawców są automatycznie przenoszone do kosza.",
@@ -1836,7 +1848,11 @@
       "copied": "Skopiowano",
       "copyFailed": "Nie udało się skopiować kodu.",
       "openAuthorization": "Otwórz stronę autoryzacji",
-      "deviceExpires": "Kod wygasa {{time}}."
+      "deviceExpires": "Kod wygasa {{time}}.",
+      "autoSummary": "Automatyczne podsumowania",
+      "autoSummaryMaxTokens": "Limit wyjścia akcji AI (tokeny)",
+      "autoSummaryTimeout": "Limit czasu (sekundy)",
+      "autoSummaryHint": "Dotyczy reguł skrzynki odbiorczej uruchamiających akcję AI dla powiadomienia Telegram; podsumowania w jednym wierszu zachowują swój krótki limit. Powiadomienie, którego podsumowanie nie zdąży, jest wysyłane bez niego."
     },
     "aiActions": {
       "description": "Utwórz własne działania AI. Pojawią się w menu AI podczas czytania wiadomości, obok działania „Podsumuj”. Monit każdego działania zostanie zastosowany do treści wiadomości.",
@@ -2637,22 +2653,45 @@
   },
   "telegram": {
     "title": "Powiadomienia Telegram",
-    "description": "Wysyła każdą nową wiadomość na czat Telegram przez Twojego własnego bota: konto, nadawcę, temat, krótki fragment, ewentualny kod weryfikacyjny oraz, gdy podsumowania AI są dostępne, jednowierszowe podsumowanie. Reguły skrzynki odbiorczej, które wyciszają wiadomość, działają także tutaj. Fragment i podsumowanie zawierają treść wiadomości.",
-    "enable": "Włącz powiadomienia Telegram",
+    "description": "Wysyła nową pocztę do czatów Telegram przez Twoje boty: konto, nadawcę, temat, fragment, wykryty kod weryfikacyjny oraz, gdy AI jest dostępne, podsumowanie. Poczta trafia do domyślnego miejsca docelowego, chyba że akcja „Powiadom mnie” reguły skrzynki odbiorczej wyśle ją gdzie indziej; reguły wyciszające wiadomość wyciszają ją także tutaj. Fragment i podsumowanie zawierają treść wiadomości.",
+    "enable": "Wysyłaj powiadomienia do tego miejsca",
     "token": "Token bota",
     "chatId": "ID czatu",
     "chatIdHelp": "Utwórz bota przez @BotFather, wyślij mu wiadomość, a następnie wpisz swój numeryczny ID czatu (lub @nazwakanalu dla kanału, w którym bot może publikować).",
     "saved": "Ustawienia Telegram zapisane.",
-    "remove": "Usuń konfigurację Telegram",
-    "removeConfirm": "Usunąć tę konfigurację Telegram? Powiadomienia zostaną zatrzymane, a zapisany token bota i ID czatu zostaną usunięte.",
-    "removed": "Zapisany token bota i ID czatu usunięte.",
+    "remove": "Usuń miejsce docelowe",
+    "removeConfirm": "Usunąć to miejsce docelowe? Zapisany token bota i ID czatu zostaną usunięte, a reguły wysyłające tutaj użyją domyślnego miejsca.",
+    "removed": "Miejsce docelowe usunięte.",
     "errors": {
       "token": "Wpisz token bota dokładnie tak, jak pokazuje go @BotFather.",
       "chatId": "Wpisz numeryczny ID czatu lub @nazwakanalu.",
       "tokenRequired": "Wpisz token bota przed włączeniem powiadomień Telegram.",
       "chatIdRequired": "Wpisz ID czatu przed włączeniem powiadomień Telegram.",
-      "disabled": "Powiadomienia Telegram są wyłączone. Najpierw je włącz i zapisz.",
-      "delivery": "Telegram nie przyjął wiadomości: {{detail}}"
-    }
+      "disabled": "To miejsce docelowe jest wyłączone. Najpierw je włącz i zapisz.",
+      "delivery": "Telegram nie przyjął wiadomości: {{detail}}",
+      "name": "Wpisz nazwę o długości najwyżej 60 znaków.",
+      "excerptLength": "Wpisz długość fragmentu od 0 do 3000.",
+      "batchLimit": "Wpisz liczbę wiadomości od 1 do 20.",
+      "tooMany": "Możesz dodać najwyżej 20 miejsc docelowych.",
+      "deleteDefault": "Przed usunięciem ustaw inne miejsce jako domyślne.",
+      "notFound": "To miejsce docelowe już nie istnieje. Odśwież stronę.",
+      "threadId": "Wpisz ID wątku jako dodatnią liczbę całkowitą.",
+      "topicLink": "To nie jest link do wątku. Użyj https://t.me/c/<czat>/<wątek>."
+    },
+    "name": "Nazwa",
+    "default": "Domyślne",
+    "makeDefault": "Ustaw jako domyślne",
+    "add": "Dodaj miejsce docelowe",
+    "newDestination": "Nowe miejsce docelowe",
+    "empty": "Brak miejsc docelowych Telegram. Dodaj jedno, aby otrzymywać powiadomienia.",
+    "excerptLength": "Długość fragmentu (znaki)",
+    "batchLimit": "Wiadomości na synchronizację",
+    "limitsHelp": "Długość fragmentu 0 pomija fragment. Gdy jedna synchronizacja przynosi więcej poczty niż limit wiadomości, wysyłana jest liczba, a po niej najnowsze wiadomości.",
+    "splitLong": "Dziel długie wiadomości na części",
+    "threadId": "ID wątku (opcjonalnie)",
+    "threadIdHelp": "Dla grupy z wątkami: wklej link do wątku (https://t.me/c/…/…) w polu ID czatu, aby wypełnić oba pola, albo wpisz ID wątku. Zostaw puste dla głównego czatu.",
+    "codeDestination": "Miejsce docelowe kodów weryfikacyjnych",
+    "codeDestinationNone": "Brak",
+    "codeDestinationHelp": "Poczta z kodem weryfikacyjnym jest wysyłana także tutaj. Poczta, która już trafia do tego samego czatu i wątku, jest wysyłana raz."
   }
 }

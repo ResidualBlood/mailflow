@@ -1181,7 +1181,19 @@
       "running": "Running…",
       "runResult": "Done — {{matched}} of {{processed}} messages matched",
       "runStarted": "Running in the background — you'll be notified when it finishes",
-      "runError": "Failed to run rules"
+      "runError": "Failed to run rules",
+      "notifyDestination": "Telegram destination",
+      "notifyDestinationDefault": "Default destination",
+      "notifyDestinationMissing": "Deleted destination (the default is used)",
+      "notifyAi": "AI summary",
+      "notifyAiGlobal": "As in AI settings",
+      "notifyAiOn": "Always (marked if unavailable)",
+      "notifyAiOff": "Never",
+      "notifyAiAction": "AI action",
+      "notifyAiActionNone": "One-line summary",
+      "notifyAiActionMissing": "Deleted action (a one-line summary is used)",
+      "notifyLabel": "Label",
+      "notifyLabelPlaceholder": "Shown at the top of the Telegram message"
     },
     "blockList": {
       "description": "Emails from blocked senders are automatically moved to trash.",
@@ -1817,7 +1829,11 @@
       "copied": "Copied",
       "copyFailed": "Could not copy the code.",
       "openAuthorization": "Open authorization page",
-      "deviceExpires": "Code expires at {{time}}."
+      "deviceExpires": "Code expires at {{time}}.",
+      "autoSummary": "Automatic summaries",
+      "autoSummaryMaxTokens": "Output limit for AI actions (tokens)",
+      "autoSummaryTimeout": "Time limit (seconds)",
+      "autoSummaryHint": "Applies when an inbox rule runs an AI action for a Telegram notification; one-line summaries keep their short limit. A notification whose summary runs out of time is sent without it."
     },
     "aiActions": {
       "description": "Create your own AI actions. They appear in the AI menu when reading a message, alongside Summarize. Each action's prompt is applied to the message content.",
@@ -2614,22 +2630,45 @@
   },
   "telegram": {
     "title": "Telegram notifications",
-    "description": "Send each new message to a Telegram chat through your own bot: account, sender, subject, a short excerpt, any verification code and, when AI summaries are available, a one-line summary. Inbox rules that silence a message also silence it here. The excerpt and the summary contain message content.",
-    "enable": "Enable Telegram notifications",
+    "description": "Send new mail to Telegram chats through your own bots: account, sender, subject, an excerpt, any verification code and, when AI is available, a summary. Mail goes to the default destination unless an inbox rule's “Notify me” action sends it elsewhere; rules that silence a message also silence it here. The excerpt and the summary contain message content.",
+    "enable": "Send notifications to this destination",
     "token": "Bot token",
     "chatId": "Chat ID",
     "chatIdHelp": "Create a bot with @BotFather, send it a message, then enter your numeric chat ID (or @channelname for a channel the bot can post in).",
     "saved": "Telegram settings saved.",
-    "remove": "Delete Telegram configuration",
-    "removeConfirm": "Delete this Telegram configuration? Notifications will stop, and the saved bot token and chat ID will be removed.",
-    "removed": "Saved bot token and chat ID removed.",
+    "remove": "Delete destination",
+    "removeConfirm": "Delete this destination? Its saved bot token and chat ID will be removed, and rules that send here will use the default destination.",
+    "removed": "Destination deleted.",
     "errors": {
       "token": "Enter the bot token exactly as @BotFather shows it.",
       "chatId": "Enter a numeric chat ID or an @channelname.",
       "tokenRequired": "Enter a bot token before enabling Telegram notifications.",
       "chatIdRequired": "Enter a chat ID before enabling Telegram notifications.",
-      "disabled": "Telegram notifications are disabled. Enable and save them first.",
-      "delivery": "Telegram did not accept the message: {{detail}}"
-    }
+      "disabled": "This destination is disabled. Enable and save it first.",
+      "delivery": "Telegram did not accept the message: {{detail}}",
+      "name": "Enter a name of at most 60 characters.",
+      "excerptLength": "Enter an excerpt length from 0 to 3000.",
+      "batchLimit": "Enter a number of messages from 1 to 20.",
+      "tooMany": "You can add at most 20 destinations.",
+      "deleteDefault": "Make another destination the default before deleting this one.",
+      "notFound": "This destination no longer exists. Reload the page.",
+      "threadId": "Enter a topic ID as a positive whole number.",
+      "topicLink": "That is not a topic link. Use https://t.me/c/<chat>/<topic>."
+    },
+    "name": "Name",
+    "default": "Default",
+    "makeDefault": "Make default",
+    "add": "Add destination",
+    "newDestination": "New destination",
+    "empty": "No Telegram destinations yet. Add one to start receiving notifications.",
+    "excerptLength": "Excerpt length (characters)",
+    "batchLimit": "Messages per sync",
+    "limitsHelp": "An excerpt length of 0 leaves the excerpt out. When one sync brings more mail than the message limit, a count is sent followed by the latest messages.",
+    "splitLong": "Split long messages into parts",
+    "threadId": "Topic ID (optional)",
+    "threadIdHelp": "For a group with topics: paste a topic link (https://t.me/c/…/…) into Chat ID to fill both, or enter the topic ID. Leave empty for the main chat.",
+    "codeDestination": "Verification code destination",
+    "codeDestinationNone": "None",
+    "codeDestinationHelp": "Mail with a verification code is also sent here. Mail already going to the same chat and topic is sent once."
   }
 }

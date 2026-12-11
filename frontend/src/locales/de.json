@@ -1735,7 +1735,11 @@
       "copied": "Kopiert",
       "copyFailed": "Der Code konnte nicht kopiert werden.",
       "openAuthorization": "Autorisierungsseite öffnen",
-      "deviceExpires": "Der Code läuft um {{time}} ab."
+      "deviceExpires": "Der Code läuft um {{time}} ab.",
+      "autoSummary": "Automatische Zusammenfassungen",
+      "autoSummaryMaxTokens": "Ausgabelimit für KI-Aktionen (Tokens)",
+      "autoSummaryTimeout": "Zeitlimit (Sekunden)",
+      "autoSummaryHint": "Gilt, wenn eine Posteingangsregel eine KI-Aktion für eine Telegram-Benachrichtigung ausführt; einzeilige Zusammenfassungen behalten ihr kurzes Limit. Läuft die Zeit ab, wird die Benachrichtigung ohne Zusammenfassung gesendet."
     },
     "aiActions": {
       "description": "Erstellen Sie eigene KI-Aktionen. Sie erscheinen beim Lesen einer Nachricht im KI-Menü neben „Zusammenfassen“. Der Prompt jeder Aktion wird auf den Nachrichteninhalt angewendet.",
@@ -2083,7 +2087,19 @@
       "subTabRules": "Regeln",
       "subTabBlockList": "Blockliste",
       "actionMoveSelectFolder": "Ordner auswählen…",
-      "actionMoveRequiresAccount": "Erfordert ein bestimmtes Konto"
+      "actionMoveRequiresAccount": "Erfordert ein bestimmtes Konto",
+      "notifyDestination": "Telegram-Ziel",
+      "notifyDestinationDefault": "Standardziel",
+      "notifyDestinationMissing": "Gelöschtes Ziel (Standard wird verwendet)",
+      "notifyAi": "KI-Zusammenfassung",
+      "notifyAiGlobal": "Wie in den KI-Einstellungen",
+      "notifyAiOn": "Immer (markiert, wenn nicht verfügbar)",
+      "notifyAiOff": "Nie",
+      "notifyAiAction": "KI-Aktion",
+      "notifyAiActionNone": "Einzeilige Zusammenfassung",
+      "notifyAiActionMissing": "Gelöschte Aktion (einzeilige Zusammenfassung wird verwendet)",
+      "notifyLabel": "Kennzeichnung",
+      "notifyLabelPlaceholder": "Wird am Anfang der Telegram-Nachricht angezeigt"
     },
     "blockList": {
       "description": "E-Mails von blockierten Absendern werden automatisch in den Papierkorb verschoben.",
@@ -2614,22 +2630,45 @@
   },
   "telegram": {
     "title": "Telegram-Benachrichtigungen",
-    "description": "Sendet jede neue Nachricht über deinen eigenen Bot an einen Telegram-Chat: Konto, Absender, Betreff, einen kurzen Auszug, einen eventuellen Bestätigungscode und, wenn KI-Zusammenfassungen verfügbar sind, eine einzeilige Zusammenfassung. Posteingangsregeln, die eine Nachricht stummschalten, gelten auch hier. Auszug und Zusammenfassung enthalten Nachrichteninhalt.",
-    "enable": "Telegram-Benachrichtigungen aktivieren",
+    "description": "Sendet neue E-Mails über deine eigenen Bots an Telegram-Chats: Konto, Absender, Betreff, einen Auszug, einen erkannten Bestätigungscode und, wenn KI verfügbar ist, eine Zusammenfassung. E-Mails gehen an das Standardziel, außer die Aktion „Benachrichtigen“ einer Posteingangsregel schickt sie woandershin; Regeln, die eine Nachricht stummschalten, schalten sie auch hier stumm. Auszug und Zusammenfassung enthalten Nachrichteninhalt.",
+    "enable": "Benachrichtigungen an dieses Ziel senden",
     "token": "Bot-Token",
     "chatId": "Chat-ID",
     "chatIdHelp": "Erstelle mit @BotFather einen Bot, schreibe ihm eine Nachricht und gib dann deine numerische Chat-ID ein (oder @kanalname für einen Kanal, in dem der Bot posten darf).",
     "saved": "Telegram-Einstellungen gespeichert.",
-    "remove": "Telegram-Konfiguration löschen",
-    "removeConfirm": "Diese Telegram-Konfiguration löschen? Benachrichtigungen werden beendet, und gespeicherter Bot-Token und Chat-ID werden entfernt.",
-    "removed": "Gespeicherter Bot-Token und Chat-ID entfernt.",
+    "remove": "Ziel löschen",
+    "removeConfirm": "Dieses Ziel löschen? Bot-Token und Chat-ID werden entfernt, und Regeln, die hierher senden, verwenden das Standardziel.",
+    "removed": "Ziel gelöscht.",
     "errors": {
       "token": "Gib den Bot-Token genau so ein, wie @BotFather ihn anzeigt.",
       "chatId": "Gib eine numerische Chat-ID oder einen @kanalnamen ein.",
       "tokenRequired": "Gib einen Bot-Token ein, bevor du Telegram-Benachrichtigungen aktivierst.",
       "chatIdRequired": "Gib eine Chat-ID ein, bevor du Telegram-Benachrichtigungen aktivierst.",
-      "disabled": "Telegram-Benachrichtigungen sind deaktiviert. Aktiviere und speichere sie zuerst.",
-      "delivery": "Telegram hat die Nachricht nicht angenommen: {{detail}}"
-    }
+      "disabled": "Dieses Ziel ist deaktiviert. Aktiviere und speichere es zuerst.",
+      "delivery": "Telegram hat die Nachricht nicht angenommen: {{detail}}",
+      "name": "Gib eine Bezeichnung mit höchstens 60 Zeichen ein.",
+      "excerptLength": "Gib eine Auszugslänge von 0 bis 3000 ein.",
+      "batchLimit": "Gib eine Nachrichtenanzahl von 1 bis 20 ein.",
+      "tooMany": "Du kannst höchstens 20 Ziele hinzufügen.",
+      "deleteDefault": "Lege vor dem Löschen ein anderes Ziel als Standard fest.",
+      "notFound": "Dieses Ziel existiert nicht mehr. Lade die Seite neu.",
+      "threadId": "Gib die Themen-ID als positive ganze Zahl ein.",
+      "topicLink": "Das ist kein Themenlink. Verwende https://t.me/c/<Chat>/<Thema>."
+    },
+    "name": "Bezeichnung",
+    "default": "Standard",
+    "makeDefault": "Als Standard festlegen",
+    "add": "Ziel hinzufügen",
+    "newDestination": "Neues Ziel",
+    "empty": "Noch keine Telegram-Ziele. Füge eines hinzu, um Benachrichtigungen zu erhalten.",
+    "excerptLength": "Auszugslänge (Zeichen)",
+    "batchLimit": "Nachrichten pro Synchronisierung",
+    "limitsHelp": "Eine Auszugslänge von 0 lässt den Auszug weg. Bringt eine Synchronisierung mehr E-Mails als das Nachrichtenlimit, wird eine Anzahl gesendet und danach die neuesten Nachrichten.",
+    "splitLong": "Lange Nachrichten in Teile aufteilen",
+    "threadId": "Themen-ID (optional)",
+    "threadIdHelp": "Für eine Gruppe mit Themen: Füge einen Themenlink (https://t.me/c/…/…) in die Chat-ID ein, um beides auszufüllen, oder gib die Themen-ID ein. Leer lassen für den Hauptchat.",
+    "codeDestination": "Ziel für Bestätigungscodes",
+    "codeDestinationNone": "Keines",
+    "codeDestinationHelp": "E-Mails mit Bestätigungscode werden zusätzlich hierher gesendet. Geht eine E-Mail schon an denselben Chat und dasselbe Thema, wird sie nur einmal gesendet."
   }
 }

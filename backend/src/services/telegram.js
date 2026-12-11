@@ -1,6 +1,6 @@
-import { query } from './db.js';
+import { query, withTransaction } from './db.js';
 import { encrypt, decrypt, isEncrypted } from './encryption.js';
-import { completeText } from './aiProvider.js';
+import { AUTO_SUMMARY_DEFAULTS, completeText, loadAiConfig } from './aiProvider.js';
 import { aiFeatureEnabled, getUserAiAccess } from './aiAccess.js';
 import { buildSummaryPrompt, sanitizeSummaryLine } from './summarize.js';
 import { aiLanguageInstruction } from './aiLanguage.js';
@@ -11,13 +11,17 @@ import { composeHtmlToText } from './emailSanitizer.js';
 import { getMailEngine } from '../plugins/mailEngine.js';
 
 export const TELEGRAM_TEXT_LIMIT = 4096;
-const MAX_MESSAGES_PER_SYNC = 5;
+export const SPLIT_AT = 3500;
+export const PART_GAP_MS = 600;
 const SUMMARY_MAX_LEN = 200;
+const AI_ACTION_CONTENT_MAX = 30_000;
 const MAX_ATTEMPTS = 3;
+const MAX_DESTINATIONS = 20;
 const BODY_FETCH_TIMEOUT_MS = 8000;
-const SUMMARY_TIMEOUT_MS = 10_000;
 const DELIVERY_BUDGET_MS = 30_000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const bad = message => Object.assign(new Error(message), { status: 400 });
+const notFound = () => Object.assign(new Error('Telegram destination not found'), { status: 404 });
 const own = (o, key) => Object.prototype.hasOwnProperty.call(o, key);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -65,14 +69,94 @@ export function extractVerificationCode(text) {
 
 const flat = (value, max) => clip(String(value ?? '').replace(/\s+/g, ' ').trim(), max);
 
-export function telegramMessage({ account, sender, subject, excerpt, code, summary }) {
-  const lines = [`📥 <b>${escapeHtml(flat(account || 'MailFlow', 200))}</b>`];
+const locales = {
+  en: { continued: '(continued)', part: 'Part {n}', summaryFailed: 'AI summary failed' },
+  zhCN: { continued: '（未完待续）', part: '第 {n} 部分', summaryFailed: 'AI 摘要失败' },
+  de: { continued: '(Fortsetzung folgt)', part: 'Teil {n}', summaryFailed: 'KI-Zusammenfassung fehlgeschlagen' },
+  fr: { continued: '(à suivre)', part: 'Partie {n}', summaryFailed: 'Échec du résumé IA' },
+  es: { continued: '(continúa)', part: 'Parte {n}', summaryFailed: 'Falló el resumen de IA' },
+  it: { continued: '(continua)', part: 'Parte {n}', summaryFailed: 'Riepilogo IA non riuscito' },
+  ru: { continued: '(продолжение следует)', part: 'Часть {n}', summaryFailed: 'Не удалось получить сводку ИИ' },
+  pl: { continued: '(ciąg dalszy nastąpi)', part: 'Część {n}', summaryFailed: 'Podsumowanie AI nie powiodło się' },
+  cs: { continued: '(pokračování příště)', part: 'Část {n}', summaryFailed: 'Shrnutí AI selhalo' },
+  ptBR: { continued: '(continua)', part: 'Parte {n}', summaryFailed: 'Falha no resumo de IA' },
+  ko: { continued: '(계속)', part: '{n}부', summaryFailed: 'AI 요약 실패' },
+};
+const localeText = language => locales[Object.hasOwn(locales, language) ? language : 'en'];
+
+export function cleanAiText(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/\*\*/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function telegramMessage({ label, account, sender, subject, excerpt, excerptLength = 1500, code, summary, analysis, summaryFailed, language }) {
+  const lines = [];
+  if (label) lines.push(`🏷 <b>${escapeHtml(flat(label, 60))}</b>`);
+  lines.push(`📥 <b>${escapeHtml(flat(account || 'MailFlow', 200))}</b>`);
   if (sender) lines.push(`👤 ${escapeHtml(flat(sender, 320))}`);
   lines.push(`✉️ <b>${escapeHtml(flat(subject || '(no subject)', 400))}</b>`);
   if (code) lines.push(`🔑 <code>${escapeHtml(code)}</code>`);
   if (summary) lines.push(`🤖 <i>${escapeHtml(flat(summary, 300))}</i>`);
-  if (excerpt) lines.push('', `<blockquote>${escapeHtml(flat(excerpt, 1500))}</blockquote>`);
+  if (analysis) lines.push('', `🤖 <b>${escapeHtml(flat(analysis.title, 60))}</b>`, escapeHtml(analysis.text));
+  if (summaryFailed) lines.push(`🤖 ⚠️ <i>${escapeHtml(localeText(language).summaryFailed)}</i>`);
+  if (excerpt && excerptLength > 0) lines.push('', `<blockquote>${escapeHtml(flat(excerpt, excerptLength))}</blockquote>`);
   return lines.join('\n');
+}
+
+const HTML_TOKEN = /<(\/?)([a-z][a-z0-9-]*)[^>]*>|&#?[a-z0-9]+;|[\uD800-\uDBFF][\uDC00-\uDFFF]|[\s\S]/gi;
+const closeTags = tags => tags.map(t => `</${t.name}>`).reverse().join('');
+const openTags = tags => tags.map(t => t.tag).join('');
+
+// Cuts at the last line break that fits, or anywhere between tokens when a single line is too
+// long, and closes the tags open at the cut and reopens them in the next piece, so each piece is
+// well-formed on its own. Lengths include the markup.
+export function splitTelegramHtml(html, max = SPLIT_AT) {
+  const pieces = [];
+  let stack = [];
+  let current = '';
+  let prefix = 0;
+  let cut = null;
+  const flush = (at, tags) => {
+    pieces.push(current.slice(0, at).replace(/\n+$/, '') + closeTags(tags));
+    const rest = current.slice(at).replace(/^\n+/, '');
+    current = openTags(tags) + rest;
+    prefix = openTags(tags).length;
+    cut = null;
+  };
+  for (const match of String(html).matchAll(HTML_TOKEN)) {
+    const [token, closing, name] = match;
+    let next = stack;
+    if (name) next = closing ? stack.slice(0, -1) : [...stack, { name: name.toLowerCase(), tag: token }];
+    if (current.length + token.length + closeTags(next).length > max) {
+      if (cut && cut.at > prefix) flush(cut.at, cut.tags);
+      if (current.length + token.length + closeTags(next).length > max && current.length > prefix) flush(current.length, stack);
+    }
+    current += token;
+    stack = next;
+    if (token === '\n') cut = { at: current.length, tags: stack };
+  }
+  if (current.length > prefix || !pieces.length) pieces.push(current + closeTags(stack));
+  return pieces;
+}
+
+export function telegramParts(html, { split = true, language } = {}) {
+  if (!split) {
+    const [first, ...rest] = splitTelegramHtml(html, TELEGRAM_TEXT_LIMIT - 2);
+    return [rest.length ? `${first}\n…` : first];
+  }
+  const pieces = splitTelegramHtml(html, SPLIT_AT);
+  if (pieces.length === 1) return pieces;
+  const text = localeText(language);
+  return pieces.map((piece, i) => [
+    i > 0 ? `<i>${escapeHtml(text.part.replace('{n}', String(i + 1)))}</i>\n` : '',
+    piece,
+    i < pieces.length - 1 ? `\n<i>${escapeHtml(text.continued)}</i>` : '',
+  ].join(''));
 }
 
 async function attemptSend(token, payload, attempt, deadline) {
@@ -105,51 +189,128 @@ export async function sendTelegram(token, payload, deadline = Date.now() + DELIV
   }
 }
 
-export function publicTelegram(row) {
-  return { enabled: row?.enabled ?? false, tokenConfigured: !!row?.bot_token, chatId: row?.chat_id || '',
-    failures: row?.failures ?? 0, lastError: row?.last_error || null };
+export function publicDestination(row) {
+  return {
+    id: row.id, name: row.name, isDefault: row.is_default, receivesCodes: row.receives_codes, enabled: row.enabled,
+    tokenConfigured: !!row.bot_token, chatId: row.chat_id || '',
+    threadId: row.message_thread_id == null ? null : Number(row.message_thread_id),
+    excerptLength: row.excerpt_length, splitLong: row.split_long, batchLimit: row.batch_limit,
+    failures: row.failures ?? 0, lastError: row.last_error || null,
+  };
 }
 
 export async function getTelegram(userId) {
-  const { rows } = await query('SELECT * FROM notification_telegram WHERE user_id = $1', [userId]);
-  return publicTelegram(rows[0]);
+  const { rows } = await query('SELECT * FROM telegram_destinations WHERE user_id = $1 ORDER BY is_default DESC, created_at, id', [userId]);
+  return { destinations: rows.map(publicDestination) };
 }
 
-export async function removeTelegram(userId) {
-  await query('DELETE FROM notification_telegram WHERE user_id = $1', [userId]);
-}
+const FIELDS = {
+  name: ['name', v => typeof v === 'string' && v.trim().length > 0 && v.trim().length <= 60, 'Invalid destination name', v => v.trim()],
+  enabled: ['enabled', v => typeof v === 'boolean', 'Invalid Telegram settings'],
+  token: ['bot_token', v => typeof v === 'string' && /^\d{1,20}:[A-Za-z0-9_-]{20,100}$/.test(v), 'Invalid Telegram bot token', v => {
+    const encrypted = encrypt(v);
+    if (!isEncrypted(encrypted)) throw new Error('Credential encryption unavailable');
+    return encrypted;
+  }],
+  chatId: ['chat_id', v => typeof v === 'string' && /^(-?\d{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})$/.test(v), 'Invalid Telegram chat ID'],
+  threadId: ['message_thread_id', v => v === null || (Number.isInteger(v) && v > 0 && v <= 2_147_483_647), 'Invalid Telegram topic ID'],
+  excerptLength: ['excerpt_length', v => Number.isInteger(v) && v >= 0 && v <= 3000, 'Excerpt length must be a whole number from 0 to 3000'],
+  splitLong: ['split_long', v => typeof v === 'boolean', 'Invalid Telegram settings'],
+  batchLimit: ['batch_limit', v => Number.isInteger(v) && v >= 1 && v <= 20, 'Messages per sync must be a whole number from 1 to 20'],
+  isDefault: [null, v => typeof v === 'boolean', 'Invalid Telegram settings'],
+  receivesCodes: ['receives_codes', v => typeof v === 'boolean', 'Invalid Telegram settings'],
+};
 
-export async function saveTelegram(userId, input) {
+function destinationChanges(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw bad('Invalid Telegram settings');
-  for (const key of Object.keys(input)) if (!['enabled', 'token', 'chatId'].includes(key)) throw bad('Unknown Telegram setting');
-  if (own(input, 'enabled') && typeof input.enabled !== 'boolean') throw bad('Invalid Telegram settings');
-  if (own(input, 'token') && (typeof input.token !== 'string' || !/^\d{1,20}:[A-Za-z0-9_-]{20,100}$/.test(input.token))) throw bad('Invalid Telegram bot token');
-  if (own(input, 'chatId') && (typeof input.chatId !== 'string' || !/^(-?\d{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})$/.test(input.chatId))) throw bad('Invalid Telegram chat ID');
-  let token = null;
-  if (own(input, 'token')) {
-    token = encrypt(input.token);
-    if (!isEncrypted(token)) throw new Error('Credential encryption unavailable');
+  const columns = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (!own(FIELDS, key)) throw bad('Unknown Telegram setting');
+    const [column, valid, message, convert] = FIELDS[key];
+    if (!valid(value)) throw bad(message);
+    if (column) columns[column] = convert ? convert(value) : value;
   }
-  const existing = (await query('SELECT * FROM notification_telegram WHERE user_id = $1', [userId])).rows[0];
-  if (input.enabled && !(token || existing?.bot_token)) throw bad('Configure a bot token before enabling Telegram');
-  if (input.enabled && !(input.chatId || existing?.chat_id)) throw bad('Configure a chat ID before enabling Telegram');
-  const result = await query(`INSERT INTO notification_telegram (user_id, enabled, bot_token, chat_id)
-    VALUES ($1, COALESCE($2,false), $3, $4)
-    ON CONFLICT (user_id) DO UPDATE SET
-      enabled = COALESCE($2, notification_telegram.enabled),
-      bot_token = COALESCE($3, notification_telegram.bot_token),
-      chat_id = COALESCE($4, notification_telegram.chat_id),
-      failures = CASE WHEN $2 = true THEN 0 ELSE notification_telegram.failures END,
-      last_error = CASE WHEN $2 = true THEN NULL ELSE notification_telegram.last_error END,
-      revision = gen_random_uuid()
-    RETURNING *`, [userId, input.enabled ?? null, token, input.chatId ?? null]);
-  return publicTelegram(result.rows[0]);
+  return columns;
 }
 
-async function destination(userId) {
-  const { rows } = await query(`SELECT t.*, u.preferences->>'language' AS language
-    FROM notification_telegram t JOIN users u ON u.id = t.user_id WHERE t.user_id = $1`, [userId]);
-  const row = rows[0];
+function requireReady(row) {
+  if (!row.enabled) return;
+  if (!row.bot_token) throw bad('Configure a bot token before enabling Telegram');
+  if (!row.chat_id) throw bad('Configure a chat ID before enabling Telegram');
+}
+
+async function ownedDestination(client, userId, id) {
+  if (typeof id !== 'string' || !UUID_RE.test(id)) throw notFound();
+  const row = (await client.query('SELECT * FROM telegram_destinations WHERE id = $1 AND user_id = $2 FOR UPDATE', [id, userId])).rows[0];
+  if (!row) throw notFound();
+  return row;
+}
+
+export async function createDestination(userId, input) {
+  const columns = destinationChanges(input);
+  if (!columns.name) throw bad('Invalid destination name');
+  requireReady({ enabled: false, ...columns });
+  return withTransaction(async client => {
+    const { rows } = await client.query('SELECT id, is_default FROM telegram_destinations WHERE user_id = $1 FOR UPDATE', [userId]);
+    if (rows.length >= MAX_DESTINATIONS) throw bad('Too many Telegram destinations');
+    const isDefault = rows.length === 0 || input.isDefault === true;
+    if (isDefault) await client.query('UPDATE telegram_destinations SET is_default = false WHERE user_id = $1 AND is_default', [userId]);
+    if (columns.receives_codes) await client.query('UPDATE telegram_destinations SET receives_codes = false WHERE user_id = $1 AND receives_codes', [userId]);
+    const names = Object.keys(columns);
+    const result = await client.query(
+      `INSERT INTO telegram_destinations (user_id, is_default, ${names.join(', ')})
+       VALUES ($1, $2, ${names.map((_, i) => `$${i + 3}`).join(', ')}) RETURNING *`,
+      [userId, isDefault, ...Object.values(columns)],
+    );
+    return publicDestination(result.rows[0]);
+  });
+}
+
+export async function updateDestination(userId, id, input) {
+  const columns = destinationChanges(input);
+  return withTransaction(async client => {
+    const existing = await ownedDestination(client, userId, id);
+    requireReady({ ...existing, ...columns });
+    if (input.isDefault === false && existing.is_default) throw bad('Make another destination the default instead');
+    if (input.isDefault === true && !existing.is_default) {
+      await client.query('UPDATE telegram_destinations SET is_default = false WHERE user_id = $1 AND is_default', [userId]);
+    }
+    if (columns.receives_codes && !existing.receives_codes) {
+      await client.query('UPDATE telegram_destinations SET receives_codes = false WHERE user_id = $1 AND receives_codes', [userId]);
+    }
+    const names = Object.keys(columns);
+    const result = await client.query(
+      `UPDATE telegram_destinations SET
+         ${names.map((name, i) => `${name} = $${i + 5}, `).join('')}
+         is_default = is_default OR $3,
+         failures = CASE WHEN $4 THEN 0 ELSE failures END,
+         last_error = CASE WHEN $4 THEN NULL ELSE last_error END,
+         revision = gen_random_uuid()
+       WHERE id = $1 AND user_id = $2 RETURNING *`,
+      [id, userId, input.isDefault === true, columns.enabled === true, ...Object.values(columns)],
+    );
+    return publicDestination(result.rows[0]);
+  });
+}
+
+export async function deleteDestination(userId, id) {
+  await withTransaction(async client => {
+    const existing = await ownedDestination(client, userId, id);
+    if (existing.is_default) {
+      const others = await client.query('SELECT 1 FROM telegram_destinations WHERE user_id = $1 AND id <> $2 LIMIT 1', [userId, id]);
+      if (others.rows.length) throw bad('Make another destination the default before deleting this one');
+    }
+    await client.query('DELETE FROM telegram_destinations WHERE id = $1 AND user_id = $2', [id, userId]);
+  });
+}
+
+async function userDestinations(userId) {
+  const { rows } = await query(`SELECT d.*, u.preferences->>'language' AS language, u.preferences->'aiActions' AS ai_actions
+    FROM telegram_destinations d JOIN users u ON u.id = d.user_id WHERE d.user_id = $1`, [userId]);
+  return rows;
+}
+
+function ready(row) {
   if (!row?.enabled || !row.bot_token || !row.chat_id) return null;
   const token = decrypt(row.bot_token);
   if (!token) throw new Error('Invalid stored credential');
@@ -157,28 +318,36 @@ async function destination(userId) {
 }
 
 // Revision guards keep an old in-flight delivery from disabling a newly saved destination.
-async function recordDelivery(userId, revision, error) {
-  await query(`UPDATE notification_telegram SET
+async function recordDelivery(id, revision, error) {
+  await query(`UPDATE telegram_destinations SET
     failures = CASE WHEN $3::text IS NULL THEN 0 ELSE failures + 1 END,
     last_error = $3,
     enabled = CASE WHEN $3::text IS NOT NULL AND failures + 1 >= 5 THEN false ELSE enabled END
-    WHERE user_id = $1 AND revision = $2 AND enabled = true`, [userId, revision, error]);
+    WHERE id = $1 AND revision = $2 AND enabled = true`, [id, revision, error]);
 }
 
-async function deliver(userId, { row, token }, texts, parseMode, deadline = Date.now() + DELIVERY_BUDGET_MS) {
+async function deliver(userId, { row, token }, texts, { parseMode, split = true, language } = {}) {
+  const deadline = Date.now() + DELIVERY_BUDGET_MS;
   let error = null;
   const sent = [];
-  for (const text of texts) {
-    try {
-      sent.push(await sendTelegram(token, { chat_id: row.chat_id, text, ...(parseMode ? { parse_mode: parseMode } : {}), link_preview_options: { is_disabled: true } }, deadline));
-    } catch (err) {
-      error = err.message;
-      console.warn(`Telegram notification failed for user ${userId}: ${error}`);
-      break;
+  outer: for (const text of texts) {
+    const parts = parseMode ? telegramParts(text, { split, language }) : [clip(text, TELEGRAM_TEXT_LIMIT)];
+    for (const [i, part] of parts.entries()) {
+      if (i > 0) await sleep(PART_GAP_MS);
+      try {
+        sent.push(await sendTelegram(token, {
+          chat_id: row.chat_id, ...(row.message_thread_id == null ? {} : { message_thread_id: Number(row.message_thread_id) }),
+          text: part, ...(parseMode ? { parse_mode: parseMode } : {}), link_preview_options: { is_disabled: true },
+        }, deadline));
+      } catch (err) {
+        error = err.message;
+        console.warn(`Telegram notification to destination ${row.id} failed for user ${userId}: ${error}`);
+        break outer;
+      }
     }
   }
-  await recordDelivery(userId, row.revision, error);
-  return error ? { error, sent } : { sent };
+  await recordDelivery(row.id, row.revision, error);
+  return error ? { id: row.id, error, sent } : { id: row.id, sent };
 }
 
 function settleWithin(promise, ms) {
@@ -243,18 +412,20 @@ async function summariesAllowed(userId) {
   }
 }
 
-async function aiSummary(userId, language, { subject, from, content }) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error('AI summary timed out')), SUMMARY_TIMEOUT_MS);
+async function autoSummaryLimits() {
   try {
-    const response = await completeText(
-      [
-        { role: 'system', content: aiLanguageInstruction(language) },
-        { role: 'user', content: buildSummaryPrompt({ subject, from, content, maxLen: SUMMARY_MAX_LEN }) },
-      ],
-      { maxTokens: SUMMARY_MAX_LEN, signal: controller.signal },
-    );
-    return sanitizeSummaryLine(response, SUMMARY_MAX_LEN);
+    return (await loadAiConfig())?.autoSummary || AUTO_SUMMARY_DEFAULTS;
+  } catch (err) {
+    console.warn('Telegram AI summary limits unavailable, using the defaults:', err.message);
+    return AUTO_SUMMARY_DEFAULTS;
+  }
+}
+
+async function aiRequest(userId, messages, { maxTokens, timeoutSeconds }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('AI summary timed out')), timeoutSeconds * 1000);
+  try {
+    return await completeText(messages, { maxTokens, signal: controller.signal });
   } catch (err) {
     console.warn(`Telegram AI summary failed for user ${userId}:`, err.message);
     return null;
@@ -263,39 +434,149 @@ async function aiSummary(userId, language, { subject, from, content }) {
   }
 }
 
-// alertMessages are the arrivals that already passed the inbox rules' notification
-// settings, the same set Web Push and the webhook announce.
-export async function notifyTelegram({ userId, accountName, alertMessages, alertCount }) {
-  const deadline = Date.now() + DELIVERY_BUDGET_MS;
-  const target = await destination(userId);
-  if (!target) return { skipped: 'disabled' };
-  const latest = alertMessages.slice(-MAX_MESSAGES_PER_SYNC);
-  const rows = await storedRows(latest.map(m => m.id).filter(Boolean));
-  const contents = await Promise.all(latest.map(m => messageContent(m, rows.get(m.id))));
-  const summarize = contents.some(c => c.text || c.snippet) && await summariesAllowed(userId);
-  const senders = latest.map(m => m.fromName && m.fromEmail ? `${m.fromName} <${m.fromEmail}>` : m.fromName || m.fromEmail || '');
-  const summaries = await Promise.all(latest.map((m, i) => {
-    const content = contents[i].text || contents[i].snippet;
-    return summarize && content ? aiSummary(userId, target.row.language || 'en', { subject: m.subject, from: senders[i], content }) : null;
-  }));
-  const texts = [];
-  if (alertCount > latest.length) {
-    texts.push(`📥 ${escapeHtml(webhookText(target.row.language, { account: flat(accountName || 'MailFlow', 200), count: alertCount }).title)}`);
-  }
-  latest.forEach((message, i) => {
-    const { text, snippet } = contents[i];
-    texts.push(telegramMessage({
-      account: accountName, sender: senders[i], subject: message.subject,
-      excerpt: snippet || text, code: extractVerificationCode(`${message.subject || ''}\n${text || snippet}`),
-      summary: summaries[i],
-    }));
-  });
-  return deliver(userId, target, texts, 'HTML', deadline);
+async function lineSummary(userId, language, limits, { subject, from, content }) {
+  const response = await aiRequest(userId, [
+    { role: 'system', content: aiLanguageInstruction(language) },
+    { role: 'user', content: buildSummaryPrompt({ subject, from, content, maxLen: SUMMARY_MAX_LEN }) },
+  ], { maxTokens: SUMMARY_MAX_LEN, timeoutSeconds: limits.timeoutSeconds });
+  const summary = sanitizeSummaryLine(response, SUMMARY_MAX_LEN);
+  return summary ? { summary } : { summaryFailed: true };
 }
 
-// Plain text, no parse mode, so callers never need to escape anything.
-export async function sendTelegramAlert(userId, text) {
-  const target = await destination(userId);
+async function actionSummary(userId, language, limits, action, { subject, from, content }) {
+  const response = await aiRequest(userId, [
+    { role: 'system', content: aiLanguageInstruction(language) },
+    { role: 'user', content: `${action.prompt}\n\nFrom: ${from || '(unknown)'}\nSubject: ${String(subject || '').slice(0, 200)}\n\n${content.slice(0, AI_ACTION_CONTENT_MAX)}` },
+  ], limits);
+  const text = cleanAiText(response);
+  return text ? { analysis: { title: action.label, text } } : { summaryFailed: true };
+}
+
+const usable = row => !!(row?.enabled && row.bot_token && row.chat_id);
+const chatKey = row => `${row.chat_id}|${row.message_thread_id ?? ''}`;
+const CODE_SCAN_LIMIT = 20;
+
+const aiMode = route => (route.ai === 'on' || route.ai === 'off' ? route.ai : 'global');
+
+// Each message goes once to every chat or topic its notify rules name, a rule without one meaning
+// the default destination; mail no rule routed goes to the default. Where two rules send a message
+// to the same chat and topic, the first rule's settings apply.
+function plan(destinations, alertMessages, routes) {
+  const byId = new Map(destinations.map(d => [d.id, d]));
+  const fallback = destinations.find(d => d.is_default);
+  const plans = new Map();
+  const chats = alertMessages.map(() => new Set());
+  alertMessages.forEach((message, index) => {
+    const seen = chats[index];
+    for (const route of routes[index]?.length ? routes[index] : [{}]) {
+      let target = route.destinationId ? byId.get(route.destinationId) : fallback;
+      if (route.destinationId && !target) {
+        console.warn(`Telegram destination ${route.destinationId} named by a notify rule no longer exists; using the default`);
+        target = fallback;
+      }
+      if (!usable(target)) continue;
+      const chat = chatKey(target);
+      if (seen.has(chat)) continue;
+      seen.add(chat);
+      if (!plans.has(target.id)) plans.set(target.id, { row: target, items: [] });
+      plans.get(target.id).items.push({ message, index, route });
+    }
+  });
+  return { plans, chats };
+}
+
+// alertMessages are the arrivals that already passed the inbox rules' notification settings, the
+// same set Web Push and the webhook announce; routes[i] are the notify rule settings that matched
+// alertMessages[i], in rule order.
+export async function notifyTelegram({ userId, accountName, alertMessages, routes = [] }) {
+  const destinations = await userDestinations(userId);
+  const { plans, chats } = plan(destinations, alertMessages, routes);
+  const codeRow = destinations.find(d => d.receives_codes && usable(d));
+  if (!plans.size && !codeRow) return { skipped: 'disabled' };
+  const language = destinations[0].language || 'en';
+  const aiActions = Array.isArray(destinations[0].ai_actions) ? destinations[0].ai_actions : [];
+
+  const scanned = codeRow ? alertMessages.slice(-CODE_SCAN_LIMIT).map((_, i) => Math.max(0, alertMessages.length - CODE_SCAN_LIMIT) + i) : [];
+  const needed = [...new Set([...[...plans.values()].flatMap(p => p.items.slice(-p.row.batch_limit).map(item => item.index)), ...scanned])];
+  const rows = await storedRows(needed.map(i => alertMessages[i].id).filter(Boolean));
+  const contents = new Map(await Promise.all(needed.map(async i => [i, await messageContent(alertMessages[i], rows.get(alertMessages[i].id))])));
+  const codes = new Map(needed.map(i => {
+    const { text, snippet } = contents.get(i);
+    return [i, extractVerificationCode(`${alertMessages[i].subject || ''}\n${text || snippet}`)];
+  }));
+
+  // Mail with a verification code also goes to the code destination, unless it already goes to that chat and topic.
+  for (const index of scanned) {
+    if (!codes.get(index) || chats[index].has(chatKey(codeRow))) continue;
+    if (!plans.has(codeRow.id)) plans.set(codeRow.id, { row: codeRow, items: [] });
+    plans.get(codeRow.id).items.push({ message: alertMessages[index], index, route: { ai: 'off' } });
+  }
+  const targets = [];
+  for (const { row, items } of plans.values()) {
+    let target;
+    try {
+      target = ready(row);
+    } catch (err) {
+      console.warn(`Telegram destination ${row.id} skipped for user ${userId}: ${err.message}`);
+      continue;
+    }
+    items.sort((a, b) => a.index - b.index);
+    targets.push({ ...target, items, latest: items.slice(-row.batch_limit) });
+  }
+  if (!targets.length) return { skipped: 'disabled' };
+  const senders = alertMessages.map(m => m.fromName && m.fromEmail ? `${m.fromName} <${m.fromEmail}>` : m.fromName || m.fromEmail || '');
+
+  let access, limits;
+  const summaries = new Map();
+  const summaryFor = ({ index, route }) => {
+    const mode = aiMode(route);
+    const content = contents.get(index).text || contents.get(index).snippet;
+    if (mode === 'off' || !content) return null;
+    let action = null;
+    if (route.aiActionId) {
+      action = aiActions.find(a => a?.id === route.aiActionId && a.prompt) || null;
+      if (!action) console.warn(`Telegram notify rule uses AI action ${route.aiActionId}, which no longer exists; sending a one-line summary`);
+    }
+    const key = `${index}|${mode}|${action?.id ?? ''}`;
+    if (!summaries.has(key)) summaries.set(key, (async () => {
+      access ??= summariesAllowed(userId);
+      if (!await access) {
+        if (mode === 'on') console.warn(`Telegram AI summary requested by a notify rule is unavailable for user ${userId}`);
+        return mode === 'on' ? { summaryFailed: true } : null;
+      }
+      limits ??= autoSummaryLimits();
+      const input = { subject: alertMessages[index].subject, from: senders[index], content };
+      return action ? actionSummary(userId, language, await limits, action, input) : lineSummary(userId, language, await limits, input);
+    })());
+    return summaries.get(key);
+  };
+
+  const results = await Promise.all(targets.map(async target => {
+    const { row } = target;
+    const ai = await Promise.all(target.latest.map(summaryFor));
+    const texts = [];
+    if (target.items.length > target.latest.length) {
+      texts.push(`📥 ${escapeHtml(webhookText(language, { account: flat(accountName || 'MailFlow', 200), count: target.items.length }).title)}`);
+    }
+    target.latest.forEach(({ index, route }, i) => {
+      const { text, snippet } = contents.get(index);
+      texts.push(telegramMessage({
+        label: route.label, account: accountName, sender: senders[index], subject: alertMessages[index].subject,
+        excerpt: snippet || text, excerptLength: row.excerpt_length, code: codes.get(index), ...ai[i], language,
+      }));
+    });
+    return deliver(userId, target, texts, { parseMode: 'HTML', split: row.split_long, language });
+  }));
+  return { destinations: results };
+}
+
+// Plain text, no parse mode, so callers never need to escape anything. Without a destination id it
+// goes to the default destination.
+export async function sendTelegramAlert(userId, text, destinationId) {
+  const destinations = await userDestinations(userId);
+  const row = destinationId ? destinations.find(d => d.id === destinationId) : destinations.find(d => d.is_default);
+  if (destinationId && !row) throw notFound();
+  const target = ready(row);
   if (!target) return { skipped: 'disabled' };
-  return deliver(userId, target, [clip(text, TELEGRAM_TEXT_LIMIT)]);
+  return deliver(userId, target, [text]);
 }

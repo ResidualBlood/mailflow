@@ -38,6 +38,41 @@ export function validateConditions(conditions) {
   return null;
 }
 
+const NOTIFY_AI_MODES = new Set(['global', 'on', 'off']);
+
+function notifyActionError(action) {
+  if (action.destinationId !== undefined && (typeof action.destinationId !== 'string' || !UUID_RE.test(action.destinationId))) {
+    return 'Notify action has an invalid Telegram destination';
+  }
+  if (action.ai !== undefined && !NOTIFY_AI_MODES.has(action.ai)) return 'Notify action AI summary must be global, on or off';
+  if (action.aiActionId !== undefined && (typeof action.aiActionId !== 'string' || action.aiActionId.length > 64)) {
+    return 'Notify action has an invalid AI action';
+  }
+  if (action.label !== undefined && (typeof action.label !== 'string' || action.label.length > 60 || /[\r\n]/.test(action.label))) {
+    return 'Notify action label must be one line of at most 60 characters';
+  }
+  return null;
+}
+
+// Keeps only the notify settings that were given; a blank one means the default.
+function normalizeNotify(action) {
+  const out = { type: 'notify' };
+  for (const key of ['destinationId', 'ai', 'aiActionId', 'label']) {
+    const value = typeof action[key] === 'string' ? action[key].trim() : action[key];
+    if (value !== undefined && value !== null && value !== '') out[key] = value;
+  }
+  if (out.ai === 'global') delete out.ai;
+  return out;
+}
+
+// A destination a notify action names must be one of the user's own.
+export async function notifyDestinationError(userId, actions) {
+  const ids = [...new Set(actions.filter(a => a.type === 'notify' && a.destinationId).map(a => a.destinationId))];
+  if (!ids.length) return null;
+  const result = await query('SELECT id FROM telegram_destinations WHERE user_id = $1 AND id = ANY($2::uuid[])', [userId, ids]);
+  return result.rows.length === ids.length ? null : 'Notify action Telegram destination not found';
+}
+
 export function validateActions(actions) {
   for (const action of actions) {
     if (action.type === 'set_category' && !RULE_CATEGORIES.has(action.value)) {
@@ -48,6 +83,11 @@ export function validateActions(actions) {
     if (action.type === 'apply_label') {
       const labelError = labelNameError(action.value);
       if (labelError) return labelError;
+      continue;
+    }
+    if (action.type === 'notify') {
+      const notifyError = notifyActionError(action);
+      if (notifyError) return notifyError;
       continue;
     }
     if (action.type !== 'forward') continue;
@@ -96,7 +136,7 @@ export function normalizeActions(actions) {
       }
       return true;
     })
-    .map(a => (
+    .map(a => a.type === 'notify' ? normalizeNotify(a) : (
       ['move', 'forward', 'apply_label'].includes(a.type) && typeof a.value === 'string'
         ? { ...a, value: a.value.trim() }
         : a
@@ -350,6 +390,8 @@ router.post('/', async (req, res) => {
       const owned = await findOwnedAccount(req.session.userId, accountId, { columns: 'id' });
       if (!owned) return res.status(403).json({ error: 'Account not found' });
     }
+    const destinationError = await notifyDestinationError(req.session.userId, normalizedActions);
+    if (destinationError) return res.status(400).json({ error: destinationError });
     // Strip move actions for all-account rules — a move needs a known account to
     // resolve folder paths. The UI enforces this but a direct API call could bypass it.
     const moveAction = normalizedActions.find(a => a.type === 'move' && a.value?.trim());
@@ -424,6 +466,8 @@ router.put('/:id', async (req, res) => {
       const owned = await findOwnedAccount(req.session.userId, accountId, { columns: 'id' });
       if (!owned) return res.status(403).json({ error: 'Account not found' });
     }
+    const destinationError = await notifyDestinationError(req.session.userId, normalizedActions);
+    if (destinationError) return res.status(400).json({ error: destinationError });
     const moveAction = normalizedActions.find(a => a.type === 'move' && a.value?.trim());
     if (moveAction && accountId) {
       const folderResult = await query(

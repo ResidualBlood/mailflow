@@ -1181,7 +1181,19 @@
       "headerNamePlaceholder": "头部名称（如 X-Spam-Status）",
       "bodyConditionNote": "正文规则仅在邮件正文已下载时才会执行。如果邮件到达时正文尚未获取，规则将被跳过，邮件将留在收件箱中——正文规则不会追溯应用。",
       "subTabRules": "规则",
-      "subTabBlockList": "黑名单"
+      "subTabBlockList": "黑名单",
+      "notifyDestination": "Telegram 目的地",
+      "notifyDestinationDefault": "默认目的地",
+      "notifyDestinationMissing": "已删除的目的地（改用默认）",
+      "notifyAi": "AI 摘要",
+      "notifyAiGlobal": "沿用 AI 设置",
+      "notifyAiOn": "总是（不可用时标注）",
+      "notifyAiOff": "从不",
+      "notifyAiAction": "AI 动作",
+      "notifyAiActionNone": "一行摘要",
+      "notifyAiActionMissing": "已删除的动作（改用一行摘要）",
+      "notifyLabel": "标签",
+      "notifyLabelPlaceholder": "显示在 Telegram 消息开头"
     },
     "blockList": {
       "description": "来自已屏蔽发件人的邮件将自动移至垃圾箱。",
@@ -1817,7 +1829,11 @@
       "copied": "已复制",
       "copyFailed": "无法复制代码。",
       "openAuthorization": "打开授权页面",
-      "deviceExpires": "代码将于 {{time}} 过期。"
+      "deviceExpires": "代码将于 {{time}} 过期。",
+      "autoSummary": "自动摘要",
+      "autoSummaryMaxTokens": "AI 动作输出上限（tokens）",
+      "autoSummaryTimeout": "时间上限（秒）",
+      "autoSummaryHint": "用于收件箱规则为 Telegram 通知运行 AI 动作；一行摘要仍保持较短的上限。摘要超时的通知会不带摘要直接发出。"
     },
     "aiActions": {
       "description": "创建你自己的 AI 操作。它们会在阅读邮件时出现在 AI 菜单中，与“摘要”并列。每个操作的提示词会应用于邮件内容。",
@@ -2614,22 +2630,45 @@
   },
   "telegram": {
     "title": "Telegram 通知",
-    "description": "通过你自己的机器人把每封新邮件发到 Telegram 聊天：账号、发件人、主题、正文摘录、识别到的验证码，以及可用 AI 摘要时的一句话摘要。被收件箱规则静音的邮件这里同样不发。摘录和摘要包含邮件内容。",
-    "enable": "启用 Telegram 通知",
+    "description": "通过你自己的机器人把新邮件发到 Telegram 聊天：账号、发件人、主题、正文摘录、识别到的验证码，以及可用 AI 时的摘要。邮件默认发到默认目的地，收件箱规则的「通知我」动作可以把它改发到别的目的地；被规则静音的邮件这里同样不发。摘录和摘要包含邮件内容。",
+    "enable": "向此目的地发送通知",
     "token": "机器人令牌",
     "chatId": "聊天 ID",
     "chatIdHelp": "用 @BotFather 创建机器人并给它发一条消息，然后填入数字聊天 ID（或机器人能发帖的频道 @频道名）。",
     "saved": "Telegram 设置已保存。",
-    "remove": "删除 Telegram 配置",
-    "removeConfirm": "删除此 Telegram 配置？通知将停止，已保存的机器人令牌和聊天 ID 会被移除。",
-    "removed": "已移除保存的机器人令牌和聊天 ID。",
+    "remove": "删除目的地",
+    "removeConfirm": "删除此目的地？已保存的机器人令牌和聊天 ID 会被移除，发到这里的规则将改用默认目的地。",
+    "removed": "目的地已删除。",
     "errors": {
       "token": "请按 @BotFather 显示的原样输入机器人令牌。",
       "chatId": "请输入数字聊天 ID 或 @频道名。",
       "tokenRequired": "启用 Telegram 通知前请先输入机器人令牌。",
       "chatIdRequired": "启用 Telegram 通知前请先输入聊天 ID。",
-      "disabled": "Telegram 通知未启用，请先启用并保存。",
-      "delivery": "Telegram 未接受该消息：{{detail}}"
-    }
+      "disabled": "此目的地未启用，请先启用并保存。",
+      "delivery": "Telegram 未接受该消息：{{detail}}",
+      "name": "请输入不超过 60 个字符的名称。",
+      "excerptLength": "请输入 0 到 3000 之间的摘录长度。",
+      "batchLimit": "请输入 1 到 20 之间的消息数。",
+      "tooMany": "最多可以添加 20 个目的地。",
+      "deleteDefault": "删除前请先把另一个目的地设为默认。",
+      "notFound": "此目的地已不存在，请刷新页面。",
+      "threadId": "话题 ID 须为正整数。",
+      "topicLink": "这不是话题链接，请使用 https://t.me/c/<群>/<话题> 的格式。"
+    },
+    "name": "名称",
+    "default": "默认",
+    "makeDefault": "设为默认",
+    "add": "添加目的地",
+    "newDestination": "新目的地",
+    "empty": "还没有 Telegram 目的地。添加一个即可开始接收通知。",
+    "excerptLength": "摘录长度（字符）",
+    "batchLimit": "每次同步的消息数",
+    "limitsHelp": "摘录长度填 0 表示不附摘录。一次同步的邮件超过消息数上限时，先发一条计数，再发最新的几封。",
+    "splitLong": "长消息分条发送",
+    "threadId": "话题 ID（可选）",
+    "threadIdHelp": "用于开启话题的群组：把话题链接（https://t.me/c/…/…）粘贴到聊天 ID 里即可同时填好两项，也可以手填话题 ID。留空则发到主聊天。",
+    "codeDestination": "验证码目的地",
+    "codeDestinationNone": "不单独推送",
+    "codeDestinationHelp": "提取到验证码的邮件会额外推到这里；原本就发到同一群和话题的邮件只推一次。"
   }
 }

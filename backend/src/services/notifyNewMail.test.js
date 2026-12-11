@@ -7,7 +7,7 @@ import { notifyWebhook } from './webhooks.js';
 import { query } from './db.js';
 import { sendPushToUser } from './pushNotifications.js';
 import { notifyTelegram } from './telegram.js';
-import { newMailAlerts } from './inboxRules.js';
+import { applyInboxRules, newMailAlerts } from './inboxRules.js';
 import { notifyNewMail } from './notifyNewMail.js';
 const settle = () => new Promise(resolve => setImmediate(resolve));
 beforeEach(() => {
@@ -70,8 +70,24 @@ describe('new mail Telegram', () => {
     const { alertMessages, alertCount } = newMailAlerts({ remaining: [kept, muted], mutedIds: new Set(['b']), notifyMessages: [filed] });
     notifyNewMail({ userId: 'u', accountName: 'Work', alertMessages, alertCount });
     await settle();
-    expect(notifyTelegram).toHaveBeenCalledWith({ userId: 'u', accountName: 'Work', alertMessages: [kept, filed], alertCount: 2 });
+    expect(notifyTelegram).toHaveBeenCalledWith({ userId: 'u', accountName: 'Work', alertMessages: [kept, filed], routes: [[], []] });
     expect(sendPushToUser).toHaveBeenCalledWith('u', expect.objectContaining({ messages: [{ id: 'c', folder: 'Receipts' }] }));
+  });
+  it('passes on the Telegram settings of the notify rules each message matched', async () => {
+    const vip = { id: 'v', fromEmail: 'research@broker.example', subject: 'SPY weekly' };
+    const other = { id: 'o', fromEmail: 'friend@example.com', subject: 'Lunch' };
+    query.mockResolvedValueOnce({ rows: [{
+      id: 'r1', enabled: true, conditions: [{ field: 'from', operator: 'contains', value: 'broker.example' }],
+      actions: [{ type: 'notify', destinationId: 'dest-vip', aiActionId: 'act-1', label: 'VIP' }],
+    }] });
+    const rules = await applyInboxRules([vip, other], { id: 'acct', user_id: 'u' }, {});
+    const { alertMessages, alertCount } = newMailAlerts(rules);
+    notifyNewMail({ userId: 'u', accountName: 'Work', alertMessages, alertCount });
+    await settle();
+    expect(notifyTelegram).toHaveBeenCalledWith({
+      userId: 'u', accountName: 'Work', alertMessages: [vip, other],
+      routes: [[{ destinationId: 'dest-vip', aiActionId: 'act-1', label: 'VIP' }], []],
+    });
   });
   it('contains Telegram errors without delaying the other channels', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

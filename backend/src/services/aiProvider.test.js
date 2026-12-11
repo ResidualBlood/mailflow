@@ -102,6 +102,7 @@ describe('normalizeAiConfig', () => {
       },
       chatgptConfig: { model: 'gpt-5.6-luna' },
       features: { compose: false, summarize: true },
+      autoSummary: { maxTokens: 2048, timeoutSeconds: 60 },
     });
   });
 
@@ -117,7 +118,42 @@ describe('normalizeAiConfig', () => {
       apiKeyConfig: { baseUrl: 'https://api.example/v1', apiKey: null, model: 'api-model', extraHeaders: [] },
       chatgptConfig: { model: 'gpt-5.4' },
       features: { compose: true, summarize: true },
+      autoSummary: { maxTokens: 2048, timeoutSeconds: 60 },
     });
+  });
+
+  it('keeps valid automatic summary limits and replaces invalid ones with the defaults', () => {
+    expect(normalizeAiConfig({ autoSummary: { maxTokens: 4096, timeoutSeconds: 90 } }).autoSummary)
+      .toEqual({ maxTokens: 4096, timeoutSeconds: 90 });
+    expect(normalizeAiConfig({ autoSummary: { maxTokens: '4096', timeoutSeconds: 0 } }).autoSummary)
+      .toEqual({ maxTokens: 2048, timeoutSeconds: 60 });
+  });
+});
+
+describe('automatic summary limits', () => {
+  const API = {
+    enabled: true,
+    provider: AI_PROVIDER_API_KEY,
+    apiKeyConfig: { baseUrl: 'https://api.example/v1', model: 'api-model' },
+  };
+
+  it('saves them, and a save that leaves them out keeps the stored ones', async () => {
+    const { provider, settings } = factory();
+    await provider.saveAiConfig({ ...API, autoSummary: { maxTokens: 3000, timeoutSeconds: 45 } });
+    expect(settings.read().autoSummary).toEqual({ maxTokens: 3000, timeoutSeconds: 45 });
+    await provider.saveAiConfig({ ...API, autoSummary: { timeoutSeconds: 30 } });
+    expect(settings.read().autoSummary).toEqual({ maxTokens: 3000, timeoutSeconds: 30 });
+    const saved = await provider.saveAiConfig(API);
+    expect(saved.autoSummary).toEqual({ maxTokens: 3000, timeoutSeconds: 30 });
+  });
+
+  it('refuses limits out of range without changing the stored ones', async () => {
+    const { provider, settings } = factory();
+    await provider.saveAiConfig({ ...API, autoSummary: { maxTokens: 3000 } });
+    for (const autoSummary of [{ maxTokens: 10 }, { timeoutSeconds: 1000 }, { maxTokens: 2.5 }, 'big', null]) {
+      await expect(provider.saveAiConfig({ ...API, autoSummary })).rejects.toMatchObject({ status: 400 });
+    }
+    expect(settings.read().autoSummary).toEqual({ maxTokens: 3000, timeoutSeconds: 60 });
   });
 });
 

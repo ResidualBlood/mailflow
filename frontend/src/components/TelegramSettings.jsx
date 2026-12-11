@@ -7,6 +7,13 @@ import { ActionButton, Check, Field, fieldStyle, helpStyle, sectionStyle } from 
 const errorKeys = {
   'Invalid Telegram bot token': 'telegram.errors.token',
   'Invalid Telegram chat ID': 'telegram.errors.chatId',
+  'Invalid Telegram topic ID': 'telegram.errors.threadId',
+  'Invalid destination name': 'telegram.errors.name',
+  'Excerpt length must be a whole number from 0 to 3000': 'telegram.errors.excerptLength',
+  'Messages per sync must be a whole number from 1 to 20': 'telegram.errors.batchLimit',
+  'Too many Telegram destinations': 'telegram.errors.tooMany',
+  'Make another destination the default before deleting this one': 'telegram.errors.deleteDefault',
+  'Telegram destination not found': 'telegram.errors.notFound',
   'Configure a bot token before enabling Telegram': 'telegram.errors.tokenRequired',
   'Configure a chat ID before enabling Telegram': 'telegram.errors.chatIdRequired',
   'Telegram notifications are disabled': 'telegram.errors.disabled',
@@ -18,79 +25,158 @@ export function telegramErrorText(error, t) {
   return t(Object.hasOwn(errorKeys, message) ? errorKeys[message] : 'webhooks.errors.request');
 }
 
-export default function TelegramSettings() {
+const TOPIC_LINK = /^(?:https?:\/\/)?t\.me\/c\/(\d{1,20})\/(\d{1,10})(?:\/\d{1,10})?\/?$/i;
+const LOOKS_LIKE_LINK = /^(?:https?:\/\/|t\.me\/)/i;
+
+// A forum topic link, https://t.me/c/<chat>/<topic> or .../<topic>/<message>, as the chat ID and topic ID it names.
+export function parseTopicLink(text) {
+  const match = TOPIC_LINK.exec(String(text || '').trim());
+  if (!match || Number(match[2]) < 1 || Number(match[2]) > 2_147_483_647) return null;
+  return { chatId: `-100${match[1]}`, threadId: Number(match[2]) };
+}
+
+const NEW_DESTINATION = { id: null, name: '', isDefault: false, enabled: true, tokenConfigured: false, chatId: '', threadId: null, excerptLength: 1500, splitLong: true, batchLimit: 5, failures: 0, lastError: null };
+const formOf = d => ({ name: d.name, enabled: d.enabled, token: '', chatId: d.chatId, threadId: d.threadId == null ? '' : String(d.threadId), excerptLength: String(d.excerptLength), splitLong: d.splitLong, batchLimit: String(d.batchLimit) });
+
+function DestinationEditor({ destination, onSaved, onRemoved, onCancel }) {
   const { t } = useTranslation();
-  const [config, setConfig] = useState(null);
-  const [token, setToken] = useState('');
-  const [chatId, setChatId] = useState('');
+  const creating = !destination.id;
+  const [form, setForm] = useState(() => formOf(destination));
+  const [dirty, setDirty] = useState(creating);
   const [confirmRemove, setConfirmRemove] = useState(false);
-  const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const load = data => { setConfig(data); setChatId(data.chatId || ''); };
+  const set = (key, value) => { setForm(f => ({ ...f, [key]: value })); setDirty(true); setMessage(''); };
+  const setChat = value => {
+    const topic = parseTopicLink(value);
+    if (topic) { setForm(f => ({ ...f, chatId: topic.chatId, threadId: String(topic.threadId) })); setDirty(true); setMessage(''); }
+    else set('chatId', value);
+  };
+  const badLink = LOOKS_LIKE_LINK.test(form.chatId.trim());
+  const run = async (fn, done) => {
+    setBusy(true); setError(''); setMessage('');
+    try { await fn(); if (done) setMessage(done); }
+    catch (err) { setError(err); }
+    finally { setBusy(false); }
+  };
+  const changes = () => {
+    const out = {};
+    const name = form.name.trim();
+    const chatId = form.chatId.trim();
+    if (creating || name !== destination.name) out.name = name;
+    if (creating || form.enabled !== destination.enabled) out.enabled = form.enabled;
+    if (form.token.trim()) out.token = form.token.trim();
+    if (chatId && chatId !== destination.chatId) out.chatId = chatId;
+    const threadId = form.threadId.trim() === '' ? null : Number(form.threadId);
+    if (threadId !== (destination.threadId ?? null)) out.threadId = threadId;
+    if (creating || Number(form.excerptLength) !== destination.excerptLength) out.excerptLength = Number(form.excerptLength);
+    if (creating || form.splitLong !== destination.splitLong) out.splitLong = form.splitLong;
+    if (creating || Number(form.batchLimit) !== destination.batchLimit) out.batchLimit = Number(form.batchLimit);
+    return out;
+  };
+  const save = () => run(async () => {
+    const saved = creating ? await api.telegram.create(changes()) : await api.telegram.update(destination.id, changes());
+    setForm(formOf(saved)); setDirty(false);
+    onSaved(saved, creating);
+  }, t('telegram.saved'));
+  const test = () => run(async () => {
+    try { await api.telegram.test(destination.id); }
+    finally { onSaved(null); }
+  }, t('webhooks.testSent'));
+  const makeDefault = () => run(async () => onSaved(await api.telegram.update(destination.id, { isDefault: true })));
+  const remove = () => run(async () => { await api.telegram.remove(destination.id); onRemoved(destination.id); });
+  const missing = badLink || (form.enabled && ((!form.token.trim() && !destination.tokenConfigured) || !form.chatId.trim()));
+  return <div data-destination={destination.id || 'new'} style={{ border: '1px solid var(--border)', borderRadius: 9, padding: 16, marginBottom: 14 }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+      <strong style={{ fontSize: 14, color: 'var(--text-primary)' }}>{creating ? t('telegram.newDestination') : destination.name}</strong>
+      {destination.isDefault && <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 10, background: 'var(--bg-tertiary)', color: 'var(--text-secondary)' }}>{t('telegram.default')}</span>}
+    </div>
+    {error && <p role="alert" style={{ fontSize: 13, color: 'var(--red)', margin: '0 0 12px' }}>{telegramErrorText(error, t)}</p>}
+    {message && <p role="status" style={{ fontSize: 13, color: 'var(--green, #22c55e)', margin: '0 0 12px' }}>{message}</p>}
+    {!destination.enabled && destination.failures >= 5 && <p role="alert" style={{ fontSize: 13, color: 'var(--red)' }}>{t('webhooks.disabled')}</p>}
+    {destination.lastError && <p role="status" style={helpStyle}>{telegramErrorText(destination.lastError, t)}</p>}
+    <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+      <Field label={t('telegram.name')}><input type="text" autoComplete="off" maxLength={60} style={fieldStyle} value={form.name} onChange={e => set('name', e.target.value)} /></Field>
+      <Check label={t('telegram.enable')} checked={form.enabled} onChange={v => set('enabled', v)} />
+      <Field label={t('telegram.token')}><PasswordInput autoComplete="new-password" maxLength={200} style={fieldStyle} value={form.token} placeholder={destination.tokenConfigured ? t('webhooks.secretKept') : undefined} onChange={e => set('token', e.target.value)} /></Field>
+      <Field label={t('telegram.chatId')}><input type="text" autoComplete="off" maxLength={120} style={fieldStyle} value={form.chatId} onChange={e => setChat(e.target.value)} /></Field>
+      {badLink && <p role="alert" style={{ fontSize: 12, color: 'var(--red)', margin: '-6px 0 10px' }}>{t('telegram.errors.topicLink')}</p>}
+      <p style={{ ...helpStyle, margin: '-6px 0 14px' }}>{t('telegram.chatIdHelp')}</p>
+      <Field label={t('telegram.threadId')}><input type="text" inputMode="numeric" autoComplete="off" maxLength={10} style={fieldStyle} value={form.threadId} onChange={e => set('threadId', e.target.value.replace(/\D/g, ''))} /></Field>
+      <p style={{ ...helpStyle, margin: '-6px 0 14px' }}>{t('telegram.threadIdHelp')}</p>
+      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+        <div style={{ flex: '1 1 160px' }}><Field label={t('telegram.excerptLength')}><input type="number" min={0} max={3000} step={100} style={fieldStyle} value={form.excerptLength} onChange={e => set('excerptLength', e.target.value)} /></Field></div>
+        <div style={{ flex: '1 1 160px' }}><Field label={t('telegram.batchLimit')}><input type="number" min={1} max={20} style={fieldStyle} value={form.batchLimit} onChange={e => set('batchLimit', e.target.value)} /></Field></div>
+      </div>
+      <p style={{ ...helpStyle, margin: '-6px 0 14px' }}>{t('telegram.limitsHelp')}</p>
+      <Check label={t('telegram.splitLong')} checked={form.splitLong} onChange={v => set('splitLong', v)} />
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <ActionButton primary disabled={busy || !dirty || !form.name.trim() || missing} onClick={save}>{busy ? t('common.saving') : t('common.save')}</ActionButton>
+        {creating && <ActionButton disabled={busy} onClick={onCancel}>{t('common.cancel')}</ActionButton>}
+        {!creating && <ActionButton disabled={busy || dirty || !destination.enabled || !destination.tokenConfigured || !destination.chatId} onClick={test}>{t('webhooks.test')}</ActionButton>}
+        {!creating && !destination.isDefault && <ActionButton disabled={busy} onClick={makeDefault}>{t('telegram.makeDefault')}</ActionButton>}
+        {!creating && !confirmRemove && <div style={{ marginLeft: 'auto' }}><ActionButton danger disabled={busy} onClick={() => setConfirmRemove(true)}>{t('telegram.remove')}</ActionButton></div>}
+      </div>
+      {!creating && confirmRemove && <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+        <span style={{ ...helpStyle, flex: '1 1 200px' }}>{t('telegram.removeConfirm')}</span>
+        <ActionButton danger disabled={busy} onClick={remove}>{t('common.delete')}</ActionButton>
+        <ActionButton autoFocus disabled={busy} onClick={() => setConfirmRemove(false)}>{t('common.cancel')}</ActionButton>
+      </div>}
+    </fieldset>
+  </div>;
+}
+
+export default function TelegramSettings() {
+  const { t } = useTranslation();
+  const [destinations, setDestinations] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const reload = async () => {
+    try { setDestinations((await api.telegram.get()).destinations); }
+    catch (err) { setError(err); }
+  };
   useEffect(() => {
     let active = true;
-    api.telegram.get().then(data => { if (active) load(data); }).catch(err => { if (active) setError(err); });
+    api.telegram.get().then(data => { if (active) setDestinations(data.destinations); }).catch(err => { if (active) setError(err); });
     return () => { active = false; };
   }, []);
-  const changed = () => { setDirty(true); setMessage(''); };
-  async function save() {
-    setBusy(true); setError(''); setMessage('');
+  const saved = async (_destination, created) => {
+    if (created) { setAdding(false); setMessage(t('telegram.saved')); }
+    await reload();
+  };
+  const removed = async () => { setMessage(t('telegram.removed')); await reload(); };
+  const codeId = destinations?.find(d => d.receivesCodes)?.id || '';
+  const chooseCodes = async id => {
+    setError(''); setMessage('');
     try {
-      const id = chatId.trim();
-      await api.telegram.save({ enabled: config.enabled, ...(token ? { token: token.trim() } : {}), ...(id && id !== config.chatId ? { chatId: id } : {}) });
-      setToken('');
-      load(await api.telegram.get());
-      setDirty(false); setMessage(t('telegram.saved'));
+      await (id ? api.telegram.update(id, { receivesCodes: true }) : api.telegram.update(codeId, { receivesCodes: false }));
+      setMessage(t('telegram.saved'));
     } catch (err) { setError(err); }
-    finally { setBusy(false); }
-  }
-  async function remove() {
-    setBusy(true); setError(''); setMessage('');
-    try {
-      await api.telegram.remove();
-      setToken(''); setDirty(false); setConfirmRemove(false);
-      load({ enabled: false, tokenConfigured: false, chatId: '', failures: 0, lastError: null });
-      setMessage(t('telegram.removed'));
-    } catch (err) { setError(err); }
-    finally { setBusy(false); }
-  }
-  async function test() {
-    setBusy(true); setError(''); setMessage('');
-    try { await api.telegram.test(); setMessage(t('webhooks.testSent')); }
-    catch (err) { setError(err); }
-    finally {
-      try { load(await api.telegram.get()); } catch { /* Keep the delivery error visible. */ }
-      setBusy(false);
-    }
-  }
-  const configured = config && (config.tokenConfigured || config.chatId);
+    await reload();
+  };
   return <section style={sectionStyle}>
     <h3 style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)', margin: '0 0 4px' }}>{t('telegram.title')}</h3>
     <p style={{ fontSize: 13, color: 'var(--text-tertiary)', margin: '0 0 20px', lineHeight: 1.5 }}>{t('telegram.description')}</p>
     {error && <p role="alert" style={{ fontSize: 13, color: 'var(--red)', margin: '0 0 14px' }}>{telegramErrorText(error, t)}</p>}
     {message && <p role="status" style={{ fontSize: 13, color: 'var(--green, #22c55e)', margin: '0 0 14px' }}>{message}</p>}
-    {!config && !error && <p style={helpStyle}>{t('common.loading')}</p>}
-    {config && <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-      {!config.enabled && config.failures >= 5 && <p role="alert" style={{ fontSize: 13, color: 'var(--red)' }}>{t('webhooks.disabled')}</p>}
-      {config.lastError && <p role="status" style={helpStyle}>{telegramErrorText(config.lastError, t)}</p>}
-      <Check label={t('telegram.enable')} checked={!!config.enabled} onChange={v => { setConfig(c => ({ ...c, enabled: v })); changed(); }} />
-      {config.enabled && <>
-        <Field label={t('telegram.token')}><PasswordInput autoComplete="new-password" maxLength={200} style={fieldStyle} value={token} placeholder={config.tokenConfigured ? t('webhooks.secretKept') : undefined} onChange={e => { setToken(e.target.value); changed(); }} /></Field>
-        <Field label={t('telegram.chatId')}><input type="text" autoComplete="off" maxLength={40} style={fieldStyle} value={chatId} onChange={e => { setChatId(e.target.value); changed(); }} /></Field>
-        <p style={{ ...helpStyle, margin: '0 0 14px' }}>{t('telegram.chatIdHelp')}</p>
+    {!destinations && !error && <p style={helpStyle}>{t('common.loading')}</p>}
+    {destinations && <>
+      {!destinations.length && !adding && <p style={{ ...helpStyle, margin: '0 0 14px' }}>{t('telegram.empty')}</p>}
+      {destinations.length > 0 && <>
+        <Field label={t('telegram.codeDestination')}>
+          <select style={fieldStyle} value={codeId} onChange={e => chooseCodes(e.target.value)}>
+            <option value="">{t('telegram.codeDestinationNone')}</option>
+            {destinations.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+          </select>
+        </Field>
+        <p style={{ ...helpStyle, margin: '-6px 0 18px' }}>{t('telegram.codeDestinationHelp')}</p>
       </>}
-      {(config.enabled || dirty || configured) && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        {(config.enabled || dirty) && <ActionButton primary disabled={busy || !dirty || (config.enabled && ((!token && !config.tokenConfigured) || !chatId.trim()))} onClick={save}>{busy ? t('common.saving') : t('common.save')}</ActionButton>}
-        {config.enabled && <ActionButton disabled={busy || dirty || !config.tokenConfigured || !config.chatId} onClick={test}>{t('webhooks.test')}</ActionButton>}
-        {configured && !confirmRemove && <div style={{ marginLeft: 'auto' }}><ActionButton danger disabled={busy} onClick={() => setConfirmRemove(true)}>{t('telegram.remove')}</ActionButton></div>}
-      </div>}
-      {configured && confirmRemove && <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
-        <span style={{ ...helpStyle, flex: '1 1 200px' }}>{t('telegram.removeConfirm')}</span>
-        <ActionButton danger disabled={busy} onClick={remove}>{t('common.delete')}</ActionButton>
-        <ActionButton autoFocus disabled={busy} onClick={() => setConfirmRemove(false)}>{t('common.cancel')}</ActionButton>
-      </div>}
-    </fieldset>}
+      {destinations.map(d => <DestinationEditor key={d.id} destination={d} onSaved={saved} onRemoved={removed} />)}
+      {adding
+        ? <DestinationEditor destination={NEW_DESTINATION} onSaved={saved} onRemoved={removed} onCancel={() => setAdding(false)} />
+        : <ActionButton disabled={destinations.length >= 20} onClick={() => { setAdding(true); setMessage(''); }}>+ {t('telegram.add')}</ActionButton>}
+    </>}
   </section>;
 }

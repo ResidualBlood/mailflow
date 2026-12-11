@@ -50,18 +50,30 @@ globalThis.__VITE_ENV__ = { MODE: 'test', DEV: false, PROD: true };
 
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
-const { default: TelegramSettings, telegramErrorText } = await import('./TelegramSettings.jsx');
+const { default: TelegramSettings, parseTopicLink, telegramErrorText } = await import('./TelegramSettings.jsx');
 const host = document.getElementById('root');
-let root, config, calls;
+let root, destinations, calls, failTest;
 const TOKEN = `1:${'test-token-'.repeat(3)}`;
+const ID = '00000000-0000-4000-8000-000000000001';
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
+const stored = (fields = {}) => ({ id: ID, name: 'Telegram', isDefault: true, enabled: true, tokenConfigured: true, chatId: '42', threadId: null, excerptLength: 1500, splitLong: true, batchLimit: 5, failures: 0, lastError: null, ...fields });
 globalThis.fetch = async (url, init) => {
   const body = init.body && JSON.parse(init.body);
   calls.push({ url, method: init.method, body, headers: init.headers });
-  if (init.method === 'DELETE') { config = { enabled: false, tokenConfigured: false, chatId: '', failures: 0, lastError: null }; return new Response(null, { status: 204 }); }
-  if (url.endsWith('/test')) return json({ sent: true });
-  if (init.method === 'PUT') config = { ...config, ...body, tokenConfigured: !!body.token || config.tokenConfigured, chatId: body.chatId ?? config.chatId };
-  return json(config);
+  const id = url.match(/destinations\/([^/]+)/)?.[1];
+  if (url.endsWith('/test')) return failTest ? json({ error: failTest }, 502) : json({ sent: true });
+  if (init.method === 'DELETE') { destinations = destinations.filter(d => d.id !== id); return new Response(null, { status: 204 }); }
+  if (init.method === 'POST') {
+    const created = stored({ id: `new-${destinations.length}`, isDefault: !destinations.length, tokenConfigured: !!body.token, ...body });
+    delete created.token;
+    destinations = [...destinations, created];
+    return json(created, 201);
+  }
+  if (init.method === 'PUT') {
+    destinations = destinations.map(d => d.id === id ? { ...d, ...body, ...(body.isDefault ? { isDefault: true } : {}) } : (body.isDefault ? { ...d, isDefault: false } : d));
+    return json(destinations.find(d => d.id === id));
+  }
+  return json({ destinations });
 };
 const flush = () => act(async () => { await new Promise(r => setTimeout(r, 0)); });
 async function mount() {
@@ -70,8 +82,13 @@ async function mount() {
   await flush();
 }
 const click = el => act(async () => { el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); });
-const button = text => [...host.querySelectorAll('button')].find(b => b.textContent === text);
-const toggle = () => host.querySelector('[role="switch"]');
+const card = id => host.querySelector(`[data-destination="${id}"]`);
+const button = (text, scope = host) => [...scope.querySelectorAll('button')].find(b => b.textContent === text);
+const input = (scope, label) => {
+  const l = [...scope.querySelectorAll('label')].find(x => x.textContent === label);
+  return scope.querySelector(`#${CSS.escape(l.htmlFor)}`);
+};
+globalThis.CSS ??= { escape: v => v.replace(/[^a-zA-Z0-9_-]/g, c => `\\${c}`) };
 async function setValue(el, value) {
   Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(el, value);
   await act(async () => { el.dispatchEvent(new dom.window.Event('input', { bubbles: true })); });
@@ -79,52 +96,118 @@ async function setValue(el, value) {
 beforeEach(async () => {
   if (root) await act(async () => root.unmount());
   calls = [];
-  config = { enabled: false, tokenConfigured: false, chatId: '', failures: 0, lastError: null };
+  failTest = null;
+  destinations = [];
 });
 after(async () => { if (root) await act(async () => root.unmount()); });
 
-describe('Telegram settings', () => {
-  test('enables with a token and chat ID, then clears the token field', async () => {
+describe('Telegram destinations', () => {
+  test('adds a first destination with its token, chat and limits', async () => {
     await mount();
-    assert.equal(button('webhooks.test'), undefined);
-    await click(toggle());
-    assert.equal(button('common.save').disabled, true);
-    await setValue(host.querySelector('input[type=password]'), TOKEN);
-    await setValue(host.querySelector('input[type=text]'), ' 424242 ');
-    await click(button('common.save'));
-    const write = calls.find(c => c.method === 'PUT');
-    assert.deepEqual(write.body, { enabled: true, token: TOKEN, chatId: '424242' });
+    assert.match(host.textContent, /telegram.empty/);
+    await click(button('+ telegram.add'));
+    const form = card('new');
+    assert.equal(button('common.save', form).disabled, true);
+    await setValue(input(form, 'telegram.name'), 'Main');
+    await setValue(form.querySelector('input[type=password]'), TOKEN);
+    await setValue(input(form, 'telegram.chatId'), ' 424242 ');
+    await setValue(input(form, 'telegram.batchLimit'), '3');
+    await click(button('common.save', form));
+    const write = calls.find(c => c.method === 'POST');
+    assert.deepEqual(write.body, { name: 'Main', enabled: true, token: TOKEN, chatId: '424242', excerptLength: 1500, splitLong: true, batchLimit: 3 });
     assert.equal(write.headers['X-Requested-With'], 'MailFlow');
-    assert.equal(host.querySelector('input[type=password]').value, '');
-    assert.equal(host.querySelector('input[type=password]').placeholder, 'webhooks.secretKept');
     assert.match(host.textContent, /telegram.saved/);
-    await click(button('webhooks.test'));
-    assert.ok(calls.some(c => c.url.endsWith('/telegram/test') && c.method === 'POST'));
-    assert.match(host.textContent, /webhooks.testSent/);
+    assert.equal(card('new'), null);
+    const saved = card('new-0');
+    assert.match(saved.textContent, /telegram.default/);
+    assert.equal(saved.querySelector('input[type=password]').value, '');
+    assert.equal(saved.querySelector('input[type=password]').placeholder, 'webhooks.secretKept');
   });
-  test('keeps the saved token and unchanged chat ID out of an enable-only save', async () => {
-    config = { enabled: false, tokenConfigured: true, chatId: '42', failures: 5, lastError: 'Telegram returned HTTP 401: Unauthorized' };
+
+  test('fills chat and topic from a pasted topic link and saves only what changed', async () => {
+    destinations = [stored()];
     await mount();
-    assert.match(host.textContent, /webhooks.disabled/);
-    assert.match(host.textContent, /telegram.errors.delivery.*401: Unauthorized/);
-    await click(toggle());
-    await click(button('common.save'));
-    assert.deepEqual(calls.find(c => c.method === 'PUT').body, { enabled: true });
+    const form = card(ID);
+    await setValue(input(form, 'telegram.chatId'), 'https://t.me/c/1234567890/15/1024');
+    assert.equal(input(form, 'telegram.chatId').value, '-1001234567890');
+    assert.equal(input(form, 'telegram.threadId').value, '15');
+    await click(button('common.save', form));
+    assert.deepEqual(calls.find(c => c.method === 'PUT').body, { chatId: '-1001234567890', threadId: 15 });
   });
-  test('deletes the configuration only after confirmation', async () => {
-    config = { enabled: true, tokenConfigured: true, chatId: '42', failures: 0, lastError: null };
+
+  test('flags a link that is not a topic link and keeps it from being saved', async () => {
+    destinations = [stored()];
     await mount();
-    await click(button('telegram.remove'));
+    const form = card(ID);
+    await setValue(input(form, 'telegram.chatId'), 'https://t.me/joinchat/abc');
+    assert.match(form.textContent, /telegram.errors.topicLink/);
+    assert.equal(button('common.save', form).disabled, true);
+  });
+
+  test('clears a topic id', async () => {
+    destinations = [stored({ threadId: 15 })];
+    await mount();
+    const form = card(ID);
+    await setValue(input(form, 'telegram.threadId'), '');
+    await click(button('common.save', form));
+    assert.deepEqual(calls.find(c => c.method === 'PUT').body, { threadId: null });
+  });
+
+  test('sends a test to one destination and shows Telegram\'s own error', async () => {
+    destinations = [stored(), stored({ id: 'other', name: 'Research', isDefault: false, threadId: 999 })];
+    failTest = 'Telegram returned HTTP 400: Bad Request: message thread not found';
+    await mount();
+    await click(button('webhooks.test', card('other')));
+    assert.ok(calls.some(c => c.url.endsWith('/telegram/destinations/other/test') && c.method === 'POST'));
+    assert.match(card('other').textContent, /telegram.errors.delivery.*message thread not found/);
+  });
+
+  test('moves the default and deletes a destination only after confirmation', async () => {
+    destinations = [stored(), stored({ id: 'other', name: 'Research', isDefault: false })];
+    await mount();
+    assert.equal(button('telegram.makeDefault', card(ID)), undefined);
+    await click(button('telegram.makeDefault', card('other')));
+    assert.deepEqual(calls.find(c => c.method === 'PUT').body, { isDefault: true });
+    assert.match(card('other').textContent, /telegram.default/);
+    await click(button('telegram.remove', card(ID)));
     assert.ok(!calls.some(c => c.method === 'DELETE'));
-    await click(button('common.delete'));
-    assert.ok(calls.some(c => c.method === 'DELETE'));
+    await click(button('common.delete', card(ID)));
+    assert.ok(calls.some(c => c.method === 'DELETE' && c.url.endsWith(`/destinations/${ID}`)));
     assert.match(host.textContent, /telegram.removed/);
-    assert.equal(button('telegram.remove'), undefined);
+    assert.equal(card(ID), null);
   });
+
+  test('chooses a verification code destination and clears it again', async () => {
+    destinations = [stored(), stored({ id: 'codes', name: 'Codes', isDefault: false })];
+    await mount();
+    const codeSelect = [...host.querySelectorAll('select')].find(el => [...el.options].some(o => o.textContent === 'telegram.codeDestinationNone'));
+    assert.equal(codeSelect.value, '');
+    Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value').set.call(codeSelect, 'codes');
+    await act(async () => { codeSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true })); });
+    await flush();
+    assert.deepEqual(calls.filter(c => c.method === 'PUT').map(c => [c.url.split('/').pop(), c.body]), [['codes', { receivesCodes: true }]]);
+    assert.equal(codeSelect.value, 'codes');
+    Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value').set.call(codeSelect, '');
+    await act(async () => { codeSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true })); });
+    await flush();
+    assert.deepEqual(calls.filter(c => c.method === 'PUT').at(-1).body, { receivesCodes: false });
+    assert.ok(calls.filter(c => c.method === 'PUT').at(-1).url.endsWith('/destinations/codes'));
+  });
+
+  test('parses both topic link forms and rejects anything else', () => {
+    assert.deepEqual(parseTopicLink('https://t.me/c/1234567890/15'), { chatId: '-1001234567890', threadId: 15 });
+    assert.deepEqual(parseTopicLink(' https://t.me/c/1234567890/15/1024 '), { chatId: '-1001234567890', threadId: 15 });
+    assert.deepEqual(parseTopicLink('t.me/c/42/7/'), { chatId: '-10042', threadId: 7 });
+    for (const bad of ['https://t.me/mychannel/15', 'https://t.me/c/123', 'https://t.me/c/abc/15', 'https://evil.example/t.me/c/1/2', 'https://t.me/c/1/0', 'https://t.me/c/1/2/3/4', '', null]) {
+      assert.equal(parseTopicLink(bad), null, String(bad));
+    }
+  });
+
   test('translates server validation errors', () => {
     const t = (k, o) => (o ? k + ' ' + JSON.stringify(o) : k);
     assert.equal(telegramErrorText(new Error('Invalid Telegram chat ID'), t), 'telegram.errors.chatId');
-    assert.equal(telegramErrorText(new Error('Telegram notifications are disabled'), t), 'telegram.errors.disabled');
+    assert.equal(telegramErrorText(new Error('Invalid Telegram topic ID'), t), 'telegram.errors.threadId');
+    assert.equal(telegramErrorText(new Error('Make another destination the default before deleting this one'), t), 'telegram.errors.deleteDefault');
     assert.equal(telegramErrorText(new Error('Something else'), t), 'webhooks.errors.request');
   });
 });

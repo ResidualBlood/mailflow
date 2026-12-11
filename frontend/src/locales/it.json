@@ -1181,7 +1181,19 @@
       "subTabRules": "Regole",
       "subTabBlockList": "Lista blocchi",
       "actionMoveSelectFolder": "Seleziona una cartella…",
-      "actionMoveRequiresAccount": "Richiede un account specifico"
+      "actionMoveRequiresAccount": "Richiede un account specifico",
+      "notifyDestination": "Destinazione Telegram",
+      "notifyDestinationDefault": "Destinazione predefinita",
+      "notifyDestinationMissing": "Destinazione eliminata (si usa quella predefinita)",
+      "notifyAi": "Riepilogo IA",
+      "notifyAiGlobal": "Come nelle impostazioni IA",
+      "notifyAiOn": "Sempre (segnalato se non disponibile)",
+      "notifyAiOff": "Mai",
+      "notifyAiAction": "Azione IA",
+      "notifyAiActionNone": "Riepilogo di una riga",
+      "notifyAiActionMissing": "Azione eliminata (si usa un riepilogo di una riga)",
+      "notifyLabel": "Etichetta della notifica",
+      "notifyLabelPlaceholder": "Mostrata all’inizio del messaggio Telegram"
     },
     "blockList": {
       "description": "Le e-mail dei mittenti bloccati vengono automaticamente spostate nel cestino.",
@@ -1817,7 +1829,11 @@
       "copied": "Copiato",
       "copyFailed": "Impossibile copiare il codice.",
       "openAuthorization": "Apri pagina di autorizzazione",
-      "deviceExpires": "Il codice scade alle {{time}}."
+      "deviceExpires": "Il codice scade alle {{time}}.",
+      "autoSummary": "Riepiloghi automatici",
+      "autoSummaryMaxTokens": "Limite di output delle azioni IA (token)",
+      "autoSummaryTimeout": "Limite di tempo (secondi)",
+      "autoSummaryHint": "Si applica quando una regola della posta in arrivo esegue un’azione IA per una notifica Telegram; i riepiloghi di una riga mantengono il loro limite breve. Una notifica il cui riepilogo esaurisce il tempo viene inviata senza."
     },
     "aiActions": {
       "description": "Crea le tue azioni IA. Appaiono nel menu IA durante la lettura di un messaggio, accanto a Riassumi. Il prompt di ogni azione viene applicato al contenuto del messaggio.",
@@ -2614,22 +2630,45 @@
   },
   "telegram": {
     "title": "Notifiche Telegram",
-    "description": "Invia ogni nuovo messaggio a una chat Telegram tramite il tuo bot: account, mittente, oggetto, un breve estratto, l’eventuale codice di verifica e, se i riepiloghi IA sono disponibili, un riepilogo di una riga. Le regole della posta in arrivo che silenziano un messaggio valgono anche qui. Estratto e riepilogo contengono il testo del messaggio.",
-    "enable": "Attiva notifiche Telegram",
+    "description": "Invia la nuova posta alle chat di Telegram tramite i tuoi bot: account, mittente, oggetto, un estratto, eventuali codici di verifica e, se l’IA è disponibile, un riepilogo. La posta va alla destinazione predefinita, a meno che l’azione «Avvisami» di una regola della posta in arrivo la invii altrove; le regole che silenziano un messaggio lo silenziano anche qui. L’estratto e il riepilogo contengono il contenuto del messaggio.",
+    "enable": "Invia notifiche a questa destinazione",
     "token": "Token del bot",
     "chatId": "ID chat",
     "chatIdHelp": "Crea un bot con @BotFather, inviagli un messaggio e inserisci il tuo ID chat numerico (o @nomecanale per un canale in cui il bot può pubblicare).",
     "saved": "Impostazioni Telegram salvate.",
-    "remove": "Elimina configurazione Telegram",
-    "removeConfirm": "Eliminare questa configurazione Telegram? Le notifiche si fermeranno e il token del bot e l’ID chat salvati verranno rimossi.",
-    "removed": "Token del bot e ID chat salvati rimossi.",
+    "remove": "Elimina destinazione",
+    "removeConfirm": "Eliminare questa destinazione? Il token del bot e l’ID chat salvati verranno rimossi e le regole che inviano qui useranno la destinazione predefinita.",
+    "removed": "Destinazione eliminata.",
     "errors": {
       "token": "Inserisci il token del bot esattamente come lo mostra @BotFather.",
       "chatId": "Inserisci un ID chat numerico o un @nomecanale.",
       "tokenRequired": "Inserisci un token del bot prima di attivare le notifiche Telegram.",
       "chatIdRequired": "Inserisci un ID chat prima di attivare le notifiche Telegram.",
-      "disabled": "Le notifiche Telegram sono disattivate. Attivale e salva prima.",
-      "delivery": "Telegram non ha accettato il messaggio: {{detail}}"
-    }
+      "disabled": "Questa destinazione è disattivata. Attivala e salvala prima.",
+      "delivery": "Telegram non ha accettato il messaggio: {{detail}}",
+      "name": "Inserisci un nome di al massimo 60 caratteri.",
+      "excerptLength": "Inserisci una lunghezza dell’estratto tra 0 e 3000.",
+      "batchLimit": "Inserisci un numero di messaggi tra 1 e 20.",
+      "tooMany": "Puoi aggiungere al massimo 20 destinazioni.",
+      "deleteDefault": "Rendi predefinita un’altra destinazione prima di eliminare questa.",
+      "notFound": "Questa destinazione non esiste più. Ricarica la pagina.",
+      "threadId": "Inserisci l’ID argomento come numero intero positivo.",
+      "topicLink": "Non è un link a un argomento. Usa https://t.me/c/<chat>/<argomento>."
+    },
+    "name": "Nome della destinazione",
+    "default": "Predefinita",
+    "makeDefault": "Rendi predefinita",
+    "add": "Aggiungi destinazione",
+    "newDestination": "Nuova destinazione",
+    "empty": "Nessuna destinazione Telegram. Aggiungine una per iniziare a ricevere notifiche.",
+    "excerptLength": "Lunghezza dell’estratto (caratteri)",
+    "batchLimit": "Messaggi per sincronizzazione",
+    "limitsHelp": "Una lunghezza dell’estratto pari a 0 omette l’estratto. Quando una sincronizzazione porta più posta del limite di messaggi, viene inviato un conteggio seguito dai messaggi più recenti.",
+    "splitLong": "Dividi i messaggi lunghi in parti",
+    "threadId": "ID argomento (facoltativo)",
+    "threadIdHelp": "Per un gruppo con argomenti: incolla un link all’argomento (https://t.me/c/…/…) nell’ID chat per compilare entrambi, oppure inserisci l’ID argomento. Lascia vuoto per la chat principale.",
+    "codeDestination": "Destinazione dei codici di verifica",
+    "codeDestinationNone": "Nessuna",
+    "codeDestinationHelp": "La posta con un codice di verifica viene inviata anche qui. La posta già diretta alla stessa chat e allo stesso argomento viene inviata una sola volta."
   }
 }

@@ -21,7 +21,7 @@ const {
   adjustFolderCounts,
 } = await import('../utils/mailUtils.js');
 const { forwardRuleMessage } = await import('./ruleForwarder.js');
-import { applyInboxRules, newMailAlerts, newMailPushPayload } from './inboxRules.js';
+import { applyInboxRules, newMailAlerts, newMailPushPayload, notifyRoutesOf } from './inboxRules.js';
 
 const account = { id: 'acc-1', user_id: 'user-1', folder_mappings: {} };
 
@@ -1021,6 +1021,24 @@ describe('applyInboxRules — notify', () => {
     expect(mockImap.bulkMoveMessages).not.toHaveBeenCalled();
     expect(mockImap.setFlag).not.toHaveBeenCalled();
     expect(result.remaining.map(m => m.id)).toEqual(['msg-1']);
+  });
+
+  it('keeps each matching notify rule\'s Telegram settings in rule order, off the message itself', async () => {
+    const result = await run([
+      mkRule([{ type: 'notify', destinationId: 'dest-vip', ai: 'on', aiActionId: 'act-1', label: 'VIP', value: '' }], { id: 'r1' }),
+      mkRule([{ type: 'mark_read' }], { id: 'r2' }),
+      mkRule([{ type: 'notify' }], { id: 'r3' }),
+    ]);
+    const [msg] = result.remaining;
+    expect(notifyRoutesOf(msg)).toEqual([{ destinationId: 'dest-vip', ai: 'on', aiActionId: 'act-1', label: 'VIP' }, {}]);
+    expect(JSON.stringify(msg)).not.toContain('dest-vip');
+    expect(result.mutedIds.has('msg-1')).toBe(false);
+  });
+
+  it('has no Telegram settings for mail no notify rule matched', async () => {
+    const result = await run([mkRule([{ type: 'star' }])]);
+    expect(notifyRoutesOf(result.remaining[0])).toEqual([]);
+    expect(notifyRoutesOf(undefined)).toEqual([]);
   });
 });
 

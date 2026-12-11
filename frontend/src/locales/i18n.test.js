@@ -120,6 +120,8 @@ const SAME_VALUE_ALLOWED = {
   'admin.ai.headerValueFor': [['es', 'ptBR']],
   // Spanish and Italian, and Czech and Polish, share the phrase.
   'telegram.token': [['es', 'it'], ['cs', 'pl']],
+  // Spanish and Portuguese share the word.
+  'admin.rules.notifyAiOff': [['es', 'ptBR']],
   'templates.name': [['en', 'de'], ['it', 'ptBR']],
   'templates.variables.date': [['en', 'fr'], ['it', 'ptBR', 'pl'], ['de', 'cs']],
   'templates.variables.groups.date': [['en', 'fr'], ['it', 'ptBR', 'pl'], ['de', 'cs']],

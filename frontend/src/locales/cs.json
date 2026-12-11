@@ -1586,7 +1586,19 @@
       "running": "Probíhá…",
       "runResult": "Hotovo — odpovídalo {{matched}} z {{processed}} zpráv",
       "runStarted": "Běží na pozadí — po dokončení budete upozorněni",
-      "runError": "Pravidla se nepodařilo spustit"
+      "runError": "Pravidla se nepodařilo spustit",
+      "notifyDestination": "Cíl v Telegramu",
+      "notifyDestinationDefault": "Výchozí cíl",
+      "notifyDestinationMissing": "Smazaný cíl (použije se výchozí)",
+      "notifyAi": "Shrnutí AI",
+      "notifyAiGlobal": "Podle nastavení AI",
+      "notifyAiOn": "Vždy (označeno, když není k dispozici)",
+      "notifyAiOff": "Nikdy",
+      "notifyAiAction": "Akce AI",
+      "notifyAiActionNone": "Jednořádkové shrnutí",
+      "notifyAiActionMissing": "Smazaná akce (použije se jednořádkové shrnutí)",
+      "notifyLabel": "Štítek",
+      "notifyLabelPlaceholder": "Zobrazuje se na začátku zprávy Telegramu"
     },
     "privacy": {
       "title": "Soukromí",
@@ -2354,7 +2366,11 @@
       "copied": "Zkopírováno",
       "copyFailed": "Kód se nepodařilo zkopírovat.",
       "openAuthorization": "Otevřít autorizační stránku",
-      "deviceExpires": "Platnost kódu vyprší v {{time}}."
+      "deviceExpires": "Platnost kódu vyprší v {{time}}.",
+      "autoSummary": "Automatická shrnutí",
+      "autoSummaryMaxTokens": "Limit výstupu akcí AI (tokeny)",
+      "autoSummaryTimeout": "Časový limit (sekundy)",
+      "autoSummaryHint": "Platí, když pravidlo doručené pošty spouští akci AI pro upozornění v Telegramu; jednořádková shrnutí si ponechávají krátký limit. Upozornění, jehož shrnutí nestihne čas, se pošle bez něj."
     },
     "aiActions": {
       "description": "Vytvořte si vlastní akce AI. Při čtení zprávy se zobrazí v nabídce AI vedle možnosti Shrnout. Pokyn každé akce se použije na obsah zprávy.",
@@ -2637,22 +2653,45 @@
   },
   "telegram": {
     "title": "Oznámení Telegram",
-    "description": "Posílá každou novou zprávu do chatu Telegram přes vašeho vlastního bota: účet, odesílatele, předmět, krátký úryvek, případný ověřovací kód a, jsou-li k dispozici AI souhrny, jednořádkový souhrn. Pravidla doručené pošty, která zprávu ztiší, platí i zde. Úryvek a souhrn obsahují obsah zprávy.",
-    "enable": "Zapnout oznámení Telegram",
+    "description": "Posílá novou poštu do chatů Telegramu přes vaše vlastní boty: účet, odesílatele, předmět, úryvek, případný ověřovací kód a, je-li k dispozici AI, shrnutí. Pošta jde do výchozího cíle, pokud ji akce „Upozornit mě“ pravidla doručené pošty nepošle jinam; pravidla, která zprávu ztiší, ji ztiší i zde. Úryvek a shrnutí obsahují obsah zprávy.",
+    "enable": "Posílat upozornění do tohoto cíle",
     "token": "Token bota",
     "chatId": "ID chatu",
     "chatIdHelp": "Vytvořte bota přes @BotFather, pošlete mu zprávu a pak zadejte své číselné ID chatu (nebo @nazevkanalu pro kanál, kam může bot přispívat).",
     "saved": "Nastavení Telegramu uloženo.",
-    "remove": "Smazat konfiguraci Telegramu",
-    "removeConfirm": "Smazat tuto konfiguraci Telegramu? Oznámení se zastaví a uložený token bota a ID chatu budou odstraněny.",
-    "removed": "Uložený token bota a ID chatu odstraněny.",
+    "remove": "Smazat cíl",
+    "removeConfirm": "Smazat tento cíl? Uložený token bota a ID chatu budou odstraněny a pravidla, která posílají sem, použijí výchozí cíl.",
+    "removed": "Cíl smazán.",
     "errors": {
       "token": "Zadejte token bota přesně tak, jak ho zobrazuje @BotFather.",
       "chatId": "Zadejte číselné ID chatu nebo @nazevkanalu.",
       "tokenRequired": "Před zapnutím oznámení Telegram zadejte token bota.",
       "chatIdRequired": "Před zapnutím oznámení Telegram zadejte ID chatu.",
-      "disabled": "Oznámení Telegram jsou vypnutá. Nejprve je zapněte a uložte.",
-      "delivery": "Telegram zprávu nepřijal: {{detail}}"
-    }
+      "disabled": "Tento cíl je vypnutý. Nejprve ho zapněte a uložte.",
+      "delivery": "Telegram zprávu nepřijal: {{detail}}",
+      "name": "Zadejte název o nejvýše 60 znacích.",
+      "excerptLength": "Zadejte délku úryvku od 0 do 3000.",
+      "batchLimit": "Zadejte počet zpráv od 1 do 20.",
+      "tooMany": "Můžete přidat nejvýše 20 cílů.",
+      "deleteDefault": "Před smazáním nastavte jako výchozí jiný cíl.",
+      "notFound": "Tento cíl už neexistuje. Načtěte stránku znovu.",
+      "threadId": "Zadejte ID tématu jako kladné celé číslo.",
+      "topicLink": "To není odkaz na téma. Použijte https://t.me/c/<chat>/<téma>."
+    },
+    "name": "Název",
+    "default": "Výchozí",
+    "makeDefault": "Nastavit jako výchozí",
+    "add": "Přidat cíl",
+    "newDestination": "Nový cíl",
+    "empty": "Zatím žádné cíle Telegramu. Přidejte jeden a začněte dostávat upozornění.",
+    "excerptLength": "Délka úryvku (znaky)",
+    "batchLimit": "Zpráv na synchronizaci",
+    "limitsHelp": "Délka úryvku 0 úryvek vynechá. Když jedna synchronizace přinese víc pošty, než je limit zpráv, pošle se počet a po něm nejnovější zprávy.",
+    "splitLong": "Dělit dlouhé zprávy na části",
+    "threadId": "ID tématu (nepovinné)",
+    "threadIdHelp": "Pro skupinu s tématy: vložte odkaz na téma (https://t.me/c/…/…) do ID chatu a vyplní se obě pole, nebo zadejte ID tématu. Pro hlavní chat nechte prázdné.",
+    "codeDestination": "Cíl pro ověřovací kódy",
+    "codeDestinationNone": "Žádný",
+    "codeDestinationHelp": "Pošta s ověřovacím kódem se posílá i sem. Pošta, která už jde do stejného chatu a tématu, se pošle jen jednou."
   }
 }

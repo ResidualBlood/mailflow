@@ -74,6 +74,26 @@ function normalizeExtraHeaders(value) {
     }));
 }
 
+export const AUTO_SUMMARY_DEFAULTS = Object.freeze({ maxTokens: 2048, timeoutSeconds: 60 });
+export const AUTO_SUMMARY_LIMITS = Object.freeze({ maxTokens: [64, 16_384], timeoutSeconds: [5, 300] });
+
+const inRange = (value, [min, max]) => Number.isInteger(value) && value >= min && value <= max;
+
+function normalizeAutoSummary(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  return Object.fromEntries(Object.entries(AUTO_SUMMARY_DEFAULTS).map(([key, fallback]) => [
+    key, inRange(source[key], AUTO_SUMMARY_LIMITS[key]) ? source[key] : fallback,
+  ]));
+}
+
+function autoSummaryError(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'Invalid automatic summary limits';
+  for (const [key, range] of Object.entries(AUTO_SUMMARY_LIMITS)) {
+    if (value[key] !== undefined && !inRange(value[key], range)) return `Automatic summary ${key} must be a whole number from ${range[0]} to ${range[1]}`;
+  }
+  return null;
+}
+
 export function normalizeAiConfig(raw = {}) {
   const hasStructuredConfig = raw.apiKeyConfig && typeof raw.apiKeyConfig === 'object';
   const apiSource = hasStructuredConfig ? raw.apiKeyConfig : raw;
@@ -97,6 +117,7 @@ export function normalizeAiConfig(raw = {}) {
       compose: raw.features?.compose !== false,
       summarize: raw.features?.summarize !== false,
     },
+    autoSummary: normalizeAutoSummary(raw.autoSummary),
   };
 }
 
@@ -268,9 +289,14 @@ export function createAiProvider({
     const extraHeaders = incomingApi.extraHeaders === undefined
       ? (existing?.apiKeyConfig.extraHeaders || [])
       : resolveExtraHeaders(incomingApi.extraHeaders, existing?.apiKeyConfig.extraHeaders || []);
+    if (input.autoSummary !== undefined) {
+      const limitsError = autoSummaryError(input.autoSummary);
+      if (limitsError) throw new AiProviderError(limitsError, { status: 400 });
+    }
     const config = normalizeAiConfig({
       ...input,
       apiKeyConfig: { ...incomingApi, apiKey: storedKey, extraHeaders },
+      autoSummary: { ...existing?.autoSummary, ...input.autoSummary },
     });
 
     if (config.enabled && config.provider === AI_PROVIDER_API_KEY

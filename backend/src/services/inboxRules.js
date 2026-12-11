@@ -217,6 +217,23 @@ function evaluateRule(rule, msg) {
   return conditions.every(c => evaluateCondition(c, msg));
 }
 
+// The settings of each notify rule a message matched, in rule order, for the Telegram delivery.
+// Kept beside the message object rather than on it, so they never travel to the client with it.
+const notifyRoutes = new WeakMap();
+
+function addNotifyRoute(msg, action) {
+  const route = {};
+  for (const key of ['destinationId', 'ai', 'aiActionId', 'label']) {
+    if (typeof action[key] === 'string' && action[key]) route[key] = action[key];
+  }
+  if (!notifyRoutes.has(msg)) notifyRoutes.set(msg, []);
+  notifyRoutes.get(msg).push(route);
+}
+
+export function notifyRoutesOf(msg) {
+  return (msg && typeof msg === 'object' && notifyRoutes.get(msg)) || [];
+}
+
 // Applies inbox rules to a batch of new INBOX messages. Returns { remaining, mutedIds, notifyMessages }:
 //   remaining      — messages still in INBOX after rules ran (moved/archived/deleted excluded)
 //   mutedIds       — IDs of remaining messages that had mark_read applied by a rule;
@@ -413,7 +430,7 @@ export async function applyInboxRules(messages, account, imapManager) {
       let destSeen = false;
       for (const action of actions.filter(action => action.type !== 'forward' && action.type !== 'apply_label')) {
         // "Notify me" does nothing to the message; it only marks it for an alert.
-        if (action.type === 'notify') { notifyIds.add(msg.id); continue; }
+        if (action.type === 'notify') { notifyIds.add(msg.id); addNotifyRoute(msg, action); continue; }
         const isDest = action.type === 'move' || action.type === 'archive' || action.type === 'delete';
         if (isDest && destSeen) continue;
         // Skip destination actions for already-relocated messages — the source UID no

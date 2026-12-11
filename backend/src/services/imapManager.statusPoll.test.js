@@ -27,24 +27,30 @@ beforeAll(async () => {
 });
 
 let seq = 0;
-function setup(host, { selected = null } = {}) {
+function setup(host, { selected = null, noopBringsExists = true } = {}) {
   const account = { id: `acct-802-${++seq}`, user_id: 'u1', imap_host: host, email_address: 'me@example.test' };
   const server = { messages: 5, uidNext: 10, fail: null };
   const client = new EventEmitter();
   client.usable = true;
   client.mailbox = selected ? { path: selected, exists: server.messages } : false;
-  // A selected mailbox learns of new mail from an untagged EXISTS, which a NOOP brings.
-  client.noop = vi.fn(async () => {
-    if (server.fail) throw server.fail;
+  const announce = () => {
     if (client.mailbox?.path === 'INBOX' && client.mailbox.exists !== server.messages) {
       const prevCount = client.mailbox.exists;
       client.mailbox.exists = server.messages;
       client.emit('exists', { path: 'INBOX', count: server.messages, prevCount });
     }
+  };
+  // A selected mailbox learns of new mail from an untagged EXISTS, which a NOOP brings. Tencent's
+  // never does (noopBringsExists: false).
+  client.noop = vi.fn(async () => {
+    if (server.fail) throw server.fail;
+    if (noopBringsExists) announce();
     return true;
   });
+  // imapflow also applies STATUS of the selected mailbox to it, and emits 'exists' for the change.
   client.status = vi.fn(async () => {
     if (server.fail) throw server.fail;
+    announce();
     return { path: 'INBOX', messages: server.messages, uidNext: server.uidNext };
   });
   const mgr = new ImapManager({ clients: new Set() });
@@ -62,13 +68,24 @@ afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
 describe('statusPolled provider profile (#802)', () => {
   it.each([
-    'imap.qq.com', 'imap.exmail.qq.com', 'imap.126.com', 'imap.163.com', 'imap.qiye.163.com',
+    'imap.126.com', 'imap.163.com', 'imap.qiye.163.com',
     'imap.yeah.net', 'imap.aliyun.com', 'imap.qiye.aliyun.com', 'imap.mxhichina.com',
   ])('%s polls STATUS with IDLE off', host => {
     const profile = providerProfile({ imap_host: host });
     expect(profile).toBe(PROVIDERS.statusPolled);
     expect(profile.usesIdle).toBe(false);
     expect(profile.statusPoll).toBe(true);
+    expect(profile.statusPollSelected).toBeFalsy();
+    expect(profile.newMailBySequence).toBeFalsy();
+  });
+
+  it.each(['imap.qq.com', 'imap.exmail.qq.com'])('%s is Tencent: polled the same way, with STATUS also while INBOX is selected', host => {
+    const profile = providerProfile({ imap_host: host });
+    expect(profile).toBe(PROVIDERS.tencent);
+    expect(profile.usesIdle).toBe(false);
+    expect(profile.statusPoll).toBe(true);
+    expect(profile.statusPollSelected).toBe(true);
+    expect(profile.newMailBySequence).toBe(true);
   });
 
   it.each(['qq.com.example.org', 'notqq.com', 'imap.qq.co', 'aliyun.com.example.org', 'imap.gmail.com', 'imap.example.com'])(
@@ -155,7 +172,7 @@ describe('INBOX polling on the persistent connection (#802)', () => {
   });
 
   it('with INBOX selected sends NOOP, never STATUS, and the EXISTS it brings starts one sync', async () => {
-    const { mgr, account, client, server } = setup('imap.qq.com', { selected: 'INBOX' });
+    const { mgr, account, client, server } = setup('imap.qiye.aliyun.com', { selected: 'INBOX' });
     mgr._startStatusPoll(account);
     await vi.advanceTimersByTimeAsync(POLL_MS);
     server.messages = 6; server.uidNext = 11;
@@ -178,7 +195,7 @@ describe('INBOX polling on the persistent connection (#802)', () => {
   });
 
   it('catches mail that arrives between a NOOP poll and a STATUS poll', async () => {
-    const { mgr, account, client, server } = setup('imap.qq.com', { selected: 'INBOX' });
+    const { mgr, account, client, server } = setup('imap.qiye.aliyun.com', { selected: 'INBOX' });
     mgr._startStatusPoll(account);
     await vi.advanceTimersByTimeAsync(POLL_MS);
     client.mailbox = { path: 'Sent', exists: 0 };
@@ -188,7 +205,7 @@ describe('INBOX polling on the persistent connection (#802)', () => {
   });
 
   it('a failed NOOP degrades like a failed STATUS', async () => {
-    const { mgr, account, server } = setup('imap.qq.com', { selected: 'INBOX' });
+    const { mgr, account, server } = setup('imap.qiye.aliyun.com', { selected: 'INBOX' });
     server.fail = new Error('Connection not available');
     mgr._startStatusPoll(account);
     await vi.advanceTimersByTimeAsync(POLL_MS);
@@ -283,7 +300,7 @@ describe('INBOX polling on the persistent connection (#802)', () => {
   });
 
   it('a poll that times out closes the connection and hands it to the reconnect at once', async () => {
-    const { mgr, account, client } = setup('imap.qq.com', { selected: 'INBOX' });
+    const { mgr, account, client } = setup('imap.qiye.aliyun.com', { selected: 'INBOX' });
     client.close = vi.fn();
     client.noop = vi.fn(() => new Promise(() => {}));
     mgr._startStatusPoll(account);
@@ -332,5 +349,123 @@ describe('INBOX polling on the persistent connection (#802)', () => {
     await vi.advanceTimersByTimeAsync(5 * POLL_MS);
     expect(client.status).toHaveBeenCalledTimes(1);
     expect(mgr._statusPolls.has(account.id)).toBe(false);
+  });
+});
+
+// Measured on imap.qq.com: NOOP on a session with INBOX selected never brought EXISTS for new
+// mail, while STATUS INBOX on that same session counted it within seconds. The poll used to send
+// that NOOP, so it never reported a QQ message at all.
+describe('Tencent: INBOX polling while INBOX is selected', () => {
+  it('asks STATUS INBOX, not NOOP, and new mail starts exactly one sync', async () => {
+    const { mgr, account, client, server } = setup('imap.qq.com', { selected: 'INBOX', noopBringsExists: false });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    server.messages = 6;
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(client.noop).not.toHaveBeenCalled();
+    expect(client.status).toHaveBeenCalledTimes(2);
+    // imapflow's own 'exists' event for the same STATUS must not start a second sync.
+    expect(mgr._syncTick).toHaveBeenCalledTimes(1);
+    expect(mgr.broadcast).toHaveBeenCalledWith({ type: 'exists_hint', accountId: account.id, delta: 1 }, account.user_id);
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/^IMAP STATUS: new mail .*\(5 → 6\)$/));
+    log.mockRestore();
+  });
+
+  it('the first poll measures against the session count, so mail since the last sync is not taken as the baseline', async () => {
+    const { mgr, account, server } = setup('imap.qq.com', { selected: 'INBOX', noopBringsExists: false });
+    server.messages = 6;
+    mgr._startStatusPoll(account);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(mgr._syncTick).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Measured on imap.qq.com: UID FETCH of a UID range left a message out for 55-110s after it was
+// delivered, while SEARCH and FETCH by sequence number returned it within 5s. The sync fetched
+// new mail with UID FETCH maxUid+1:*, so even a sync started at once found nothing.
+describe('Tencent: new mail is fetched by sequence number', () => {
+  let query, parseMessage;
+  beforeAll(async () => {
+    ({ query } = await import('./db.js'));
+    ({ parseMessage } = await import('./messageParser.js'));
+  });
+  afterEach(() => {
+    query.mockImplementation(async () => ({ rows: [] }));
+    parseMessage.mockReset();
+  });
+
+  // 25 synced messages (UIDs 101-125) and one just delivered (UID 126, sequence number 26). The
+  // session's own count is still 25: Tencent's NOOP never told it otherwise.
+  function arrange() {
+    const uids = Array.from({ length: 26 }, (_, i) => 101 + i);
+    const indexedMax = 125; // what Tencent resolves a UID range against, a minute behind
+    const cached = new Set(uids.slice(0, 25));
+    const upserts = [];
+    query.mockImplementation(async (sql, params) => {
+      if (sql.includes('SELECT uid_validity, highest_modseq')) return { rows: [{ uid_validity: '7', highest_modseq: null }] };
+      if (sql.includes('COALESCE(MAX(uid), 0)')) return { rows: [{ max_uid: Math.max(...cached) }] };
+      if (sql.includes('COUNT(*) FILTER')) return { rows: [{ n: 0 }] };
+      if (sql.includes('AND uid = ANY')) return { rows: params[2].filter(u => cached.has(u)).map(uid => ({ uid })) };
+      if (sql.includes('ON CONFLICT (account_id, uid, folder)')) {
+        upserts.push(params[1]);
+        cached.add(params[1]);
+        return { rows: [{ id: `row-${params[1]}`, is_new: true }] };
+      }
+      return { rows: [], rowCount: 0 };
+    });
+    parseMessage.mockImplementation(async msg => ({
+      uid: msg.uid, messageId: `<m${msg.uid}@x>`, subject: 's', fromEmail: 'f@x', fromName: 'F',
+      to: [], cc: [], replyTo: [], date: new Date('2026-12-11'), isRead: true, isStarred: false,
+      flags: [], parsedHeaders: {},
+    }));
+    const seqSet = range => {
+      const out = new Set();
+      for (const part of String(range).split(',')) {
+        const [a, b = a] = part.split(':').map(x => (x === '*' ? uids.length : Number(x)));
+        for (let n = Math.min(a, b); n <= Math.max(a, b); n++) if (n >= 1 && n <= uids.length) out.add(n);
+      }
+      return [...out].sort((x, y) => x - y);
+    };
+    const client = {
+      mailbox: { path: 'INBOX', exists: 25, uidValidity: 7n, highestModseq: null },
+      noop: vi.fn(async () => true),
+      getMailboxLock: vi.fn(async () => ({ release: vi.fn() })),
+      search: vi.fn(async (q, opts) => {
+        const from = Number(String(q.uid).split(':')[0]);
+        const hits = uids.filter(u => u >= from);
+        return opts?.uid ? hits : hits.map(u => uids.indexOf(u) + 1);
+      }),
+      fetch: vi.fn((range, q, opts) => (async function* () {
+        let picked;
+        if (!opts?.uid) picked = seqSet(range).map(n => uids[n - 1]);
+        else if (String(range).includes(':')) {
+          // 126:* came back empty, not even echoing UID 125 the way RFC 3501 reads n:*.
+          const [lo, hi] = String(range).split(':');
+          const top = Math.min(hi === '*' ? Infinity : Number(hi), indexedMax);
+          picked = uids.filter(u => u >= Number(lo) && u <= top);
+        } else picked = String(range).split(',').map(Number).filter(u => uids.includes(u));
+        for (const uid of picked) yield { uid, seq: uids.indexOf(uid) + 1, flags: new Set() };
+      })()),
+    };
+    const mgr = new ImapManager({ clients: new Set() });
+    mgr.backfillMessages = vi.fn().mockResolvedValue();
+    mgr.broadcast = vi.fn();
+    return { mgr, client, upserts };
+  }
+
+  it('a sync takes in the message that UID FETCH n:* still leaves out', async () => {
+    const { mgr, client, upserts } = arrange();
+    const account = { id: 'acct-qq-seq', user_id: 'u1', imap_host: 'imap.qq.com', email_address: 'me@example.test', name: 'Me' };
+    await mgr.syncMessages(account, client, 'INBOX', 20, false, true);
+    expect(upserts).toEqual([126]);
+  });
+
+  it('a provider without newMailBySequence keeps UID FETCH n:*', async () => {
+    const { mgr, client } = arrange();
+    const account = { id: 'acct-163-seq', user_id: 'u1', imap_host: 'imap.163.com', email_address: 'me@example.test', name: 'Me' };
+    await mgr.syncMessages(account, client, 'INBOX', 20, false, true);
+    expect(client.search).not.toHaveBeenCalled();
+    expect(client.fetch).toHaveBeenCalledWith('126:*', expect.anything(), { uid: true });
   });
 });

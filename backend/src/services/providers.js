@@ -27,8 +27,13 @@
 //                       over the shared body pool (#787). Only for a provider whose pooled
 //                       sessions can share a frozen mailbox view.
 // statusPoll:           poll INBOX on the persistent connection for new mail every
-//                       IMAP_STATUS_POLL_MS: NOOP while INBOX is selected there, STATUS INBOX
-//                       otherwise. For providers whose IDLE push cannot be relied on.
+//                       IMAP_STATUS_POLL_MS: NOOP while INBOX is selected there (unless
+//                       statusPollSelected), STATUS INBOX otherwise. For providers whose IDLE push
+//                       cannot be relied on.
+// statusPollSelected:   poll with STATUS INBOX even while INBOX is selected, for a server that
+//                       never answers NOOP with EXISTS.
+// newMailBySequence:    sync finds new mail with SEARCH and fetches it by sequence number, for a
+//                       server whose UID FETCH n:* leaves out mail that has just arrived.
 export const PROVIDERS = {
   google: {
     // Gmail folders are label memberships; matching Message-IDs are not proof of a move.
@@ -208,6 +213,27 @@ export const PROVIDERS = {
     usesIdle: false,
     statusPoll: true,
   },
+  // Tencent is statusPolled, but measured on imap.qq.com it differs twice. A session with INBOX
+  // selected never got EXISTS from NOOP for new mail (four deliveries and two moves into INBOX,
+  // each watched for 60-160s), while STATUS INBOX on that same session counted it within 6s of
+  // the SMTP accept. And UID FETCH of a UID range left a delivered message out for 55-110s, with
+  // UIDNEXT lagging as long, while SEARCH and FETCH by sequence number returned it within 5s. So
+  // the poll asks STATUS even with INBOX selected, and sync fetches new mail by sequence number.
+  // Before this, QQ mail waited for the folder-status pass or the staleness probe to find it.
+  tencent: {
+    batchSize: 100, batchDelay: 1500, errorDelay: 15000, batchesPerConn: 15,
+    connectStaggerMs: 500,
+    fetchBody: false,
+    pushesFlags: false,
+    snippetIndex: true,
+    speculativeFetch: true,
+    skipFolderPatterns: [],
+    skipFolderNames: [],
+    usesIdle: false,
+    statusPoll: true,
+    statusPollSelected: true,
+    newMailBySequence: true,
+  },
   generic: {
     batchSize: 100, batchDelay: 1500, errorDelay: 15000, batchesPerConn: 15,
     connectStaggerMs: 500, // unknown provider — moderate connect spacing (#218)
@@ -231,8 +257,10 @@ export function providerProfile(account) {
   // imap.zoho.com, imappro.zoho.com and Zoho's regional data centers (imap.zoho.eu, imap.zohocloud.ca
   // in Canada, and so on).
   if (/(^|\.)(zoho\.(com|eu|in|com\.au|jp|com\.cn|sa|uk)|zohocloud\.ca)$/.test(host)) return PROVIDERS.zoho;
-  // imap.qq.com, imap.exmail.qq.com, imap.126.com, imap.163.com, imap.qiye.163.com, imap.yeah.net,
-  // imap.aliyun.com, imap.qiye.aliyun.com and imap.mxhichina.com.
-  if (/(^|\.)(qq\.com|126\.com|163\.com|yeah\.net|aliyun\.com|mxhichina\.com)$/.test(host)) return PROVIDERS.statusPolled;
+  // imap.qq.com and imap.exmail.qq.com.
+  if (/(^|\.)qq\.com$/.test(host)) return PROVIDERS.tencent;
+  // imap.126.com, imap.163.com, imap.qiye.163.com, imap.yeah.net, imap.aliyun.com,
+  // imap.qiye.aliyun.com and imap.mxhichina.com.
+  if (/(^|\.)(126\.com|163\.com|yeah\.net|aliyun\.com|mxhichina\.com)$/.test(host)) return PROVIDERS.statusPolled;
   return PROVIDERS.generic;
 }

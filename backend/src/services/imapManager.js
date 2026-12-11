@@ -2144,6 +2144,16 @@ export function makeClientCfg(account, resolved, { enableIdle = false, disableAu
   return cfg;
 }
 
+// Messages above maxUid in the selected mailbox, as a sequence set: for a newMailBySequence
+// provider (Tencent), whose UID FETCH n:* leaves out mail that has just arrived while SEARCH sees
+// it. UIDs ascend with sequence numbers, so they are the mailbox's last messages, and a FETCH by
+// sequence number from the first of them returns every one. null when the SEARCH finds none.
+async function sequenceSetAboveUid(client, maxUid) {
+  const seqs = await client.search({ uid: `${maxUid + 1}:*` });
+  if (!Array.isArray(seqs)) throw new Error(`New-mail SEARCH returned ${seqs}`);
+  return seqs.length ? `${Math.min(...seqs)}:*` : null;
+}
+
 // How long a reused pooled session gets to answer the NOOP that brings its view current.
 export const POOL_REFRESH_TIMEOUT_MS = 10000;
 
@@ -3459,14 +3469,17 @@ export class ImapManager {
   // With INBOX selected it sends NOOP, and the EXISTS that brings goes through the listener above:
   // STATUS of the selected mailbox may answer from the session's frozen view (RFC 3501 6.3.10;
   // measured on Yahoo, see refreshSelectedMailbox). Otherwise it asks STATUS INBOX, and also counts
-  // UIDNEXT growth with an unchanged count (a delivery and an expunge between two polls).
+  // UIDNEXT growth with an unchanged count (a delivery and an expunge between two polls). A
+  // statusPollSelected provider (Tencent) never answers that NOOP with EXISTS, so it gets STATUS
+  // INBOX whichever mailbox is selected.
   // Started on every connect and reconnect, at the normal interval: a failure slows only the
   // connection it happened on.
   _startStatusPoll(account) {
-    if (!providerProfile(account).statusPoll || this._pollOnlyAccounts.has(account.id)) return;
+    const profile = providerProfile(account);
+    if (!profile.statusPoll || this._pollOnlyAccounts.has(account.id)) return;
     this._stopStatusPoll(account.id);
     this._recoverStatusPoll(account, 'reconnected');
-    const state = { timer: null, stopped: false, busy: false, owed: false, okStreak: 0, messages: null, uidNext: null };
+    const state = { timer: null, stopped: false, busy: false, owed: false, okStreak: 0, messages: null, uidNext: null, statusInFlight: false };
     this._statusPolls.set(account.id, state);
     const schedule = () => {
       if (state.stopped) return;
@@ -3484,19 +3497,30 @@ export class ImapManager {
       const client = this.connections.get(account.id);
       try {
         if (!client || !client.usable) throw new Error('persistent connection lost');
-        if (client.mailbox?.path === 'INBOX') {
+        if (client.mailbox?.path === 'INBOX' && !profile.statusPollSelected) {
           await raceTimeout(refreshSelectedMailbox(client), STATUS_POLL_TIMEOUT_MS, 'NOOP poll');
           state.messages = client.mailbox?.path === 'INBOX' ? client.mailbox.exists ?? null : null;
           state.uidNext = null;
         } else {
-          const status = await raceTimeout(client.status('INBOX', { messages: true, uidNext: true }), STATUS_POLL_TIMEOUT_MS, 'STATUS poll');
+          // imapflow also turns STATUS of the selected mailbox into an 'exists' event. The flag
+          // keeps the listener from starting a second sync for the mail this poll reports, and
+          // the session's own count stands in as the first poll's baseline, as that event would.
+          const sessionCount = client.mailbox?.path === 'INBOX' ? client.mailbox.exists : null;
+          const prevMessages = state.messages ?? (Number.isSafeInteger(sessionCount) ? sessionCount : null);
+          state.statusInFlight = true;
+          let status;
+          try {
+            status = await raceTimeout(client.status('INBOX', { messages: true, uidNext: true }), STATUS_POLL_TIMEOUT_MS, 'STATUS poll');
+          } finally {
+            state.statusInFlight = false;
+          }
           if (state.stopped) return;
           const messages = Number(status?.messages);
           const uidNext = Number(status?.uidNext);
           if (!Number.isSafeInteger(messages) || messages < 0) throw new Error('Incomplete STATUS response');
-          const grew = state.messages !== null && (messages > state.messages
+          const grew = prevMessages !== null && (messages > prevMessages
             || (Number.isSafeInteger(uidNext) && state.uidNext !== null && uidNext > state.uidNext));
-          if (grew) this._onNewMail(account, 'STATUS', messages, state.messages);
+          if (grew) this._onNewMail(account, 'STATUS', messages, prevMessages);
           state.messages = messages;
           if (Number.isSafeInteger(uidNext)) state.uidNext = uidNext;
         }
@@ -3554,6 +3578,7 @@ export class ImapManager {
   _attachIdleListeners(client, account) {
     client.on('exists', ({ count, prevCount } = {}) => {
       if ((count ?? 0) <= (prevCount ?? 0)) return;
+      if (this._statusPolls.get(account.id)?.statusInFlight) return;
       this._onNewMail(account, 'EXISTS', count, prevCount);
     });
     // Flag changes (e.g. read/unread from another client) arrive as unsolicited
@@ -5411,7 +5436,10 @@ export class ImapManager {
         // pass's job by this phase's own contract, never this fetch's.
         if (maxKnownUid > 0) {
           try {
-            for await (const msg of client.fetch(`${maxKnownUid + 1}:*`, fetchQuery, { uid: true })) {
+            const range = provider.newMailBySequence
+              ? await sequenceSetAboveUid(client, maxKnownUid)
+              : `${maxKnownUid + 1}:*`;
+            if (range) for await (const msg of client.fetch(range, fetchQuery, { uid: !provider.newMailBySequence })) {
               if (msg.uid <= maxKnownUid) continue;
               await processMsg(msg);
             }

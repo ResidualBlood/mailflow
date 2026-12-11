@@ -878,8 +878,8 @@ describe('junk destination', () => {
   const JUNK_TOKEN = `3:${'junk-token-'.repeat(3)}`;
   const junk = (fields = {}) => destination({ id: JUNK, name: 'Junk', is_default: false, receives_junk: true, bot_token: `encrypted:${JUNK_TOKEN}`, chat_id: '-100555', excerpt_length: 1500, revision: 'rev-junk', ...fields });
   const codes = (fields = {}) => destination({ id: CODES, name: 'Codes', is_default: false, receives_codes: true, chat_id: '-100999', revision: 'rev-codes', ...fields });
-  const spam = { id: 'j1', accountId: 'acct-1', messageId: '<offer-1@spam.example>', fromName: 'Deals', fromEmail: 'deals@spam.example', subject: 'You won', snippet: `Claim your prize now. ${'Lorem ipsum dolor sit amet. '.repeat(40)}` };
-  const codeMail = { id: 'j2', accountId: 'acct-1', messageId: '<code-1@new.example>', fromName: 'New Service', fromEmail: 'no-reply@new.example', subject: 'Sign in', snippet: 'Your verification code is 731904.' };
+  const spam = { id: 'j1', accountId: 'acct-1', folder: 'Junk', uid: 51, messageId: '<offer-1@spam.example>', fromName: 'Deals', fromEmail: 'deals@spam.example', subject: 'You won', snippet: `Claim your prize now. ${'Lorem ipsum dolor sit amet. '.repeat(40)}` };
+  const codeMail = { id: 'j2', accountId: 'acct-1', folder: 'INBOX', uid: 7, messageId: '<code-1@new.example>', fromName: 'New Service', fromEmail: 'no-reply@new.example', subject: 'Sign in', snippet: 'Your verification code is 731904.' };
   const junkMail = (messages, source = 'folder') => notifyTelegramJunk({ userId: 'u1', accountName: 'Gmail', source, messages });
   const junkSends = () => sentTo(JUNK_TOKEN);
   beforeEach(() => { prefs = { language: 'zhCN', ai_actions: null }; });
@@ -923,14 +923,78 @@ describe('junk destination', () => {
     expect(messagesSent()).toHaveLength(2);
   });
 
-  it('sends mail once when it was judged spam and then moved into Junk', async () => {
+  it('warns that a code from Junk or judged spam may be phishing, in the user\'s language', async () => {
+    dests = [destination(), codes(), junk()];
+    await junkMail([codeMail, spam]);
+    const warning = '⚠️ 来自垃圾箱，可能是钓鱼，核对发件人后再用';
+    expect(sentTo(TOKEN).find(b => b.chat_id === '-100999').text).toContain(warning);
+    expect(junkSends().find(b => b.text.includes('Sign in')).text).toContain(warning);
+    expect(junkSends().find(b => b.text.includes('You won')).text).not.toContain('⚠️');
+    clearTelegramAnnouncements();
+    fetchMock.mockClear();
+    prefs = { language: 'en', ai_actions: null };
+    await junkMail([codeMail], 'verdict');
+    expect(sentTo(TOKEN).find(b => b.chat_id === '-100999').text).toContain('⚠️ Marked as spam: may be phishing. Check the sender before using it.');
+  });
+
+  it('sends a message once whichever source reports it, and two messages sharing a Message-ID each', async () => {
     dests = [destination(), codes(), junk()];
     await junkMail([codeMail], 'verdict');
-    await junkMail([{ ...codeMail, id: 'j2-moved', messageId: '<CODE-1@new.example>' }], 'folder');
+    await junkMail([codeMail], 'verdict');
     expect(junkSends()).toHaveLength(1);
     expect(sentTo(TOKEN).filter(b => b.chat_id === '-100999')).toHaveLength(1);
-    await junkMail([{ ...codeMail, accountId: 'acct-2' }], 'folder');
+    await junkMail([{ ...codeMail, id: 'j3', uid: 8, snippet: 'Your verification code is 158291.' }], 'verdict');
     expect(junkSends()).toHaveLength(2);
+    expect(sentTo(TOKEN).filter(b => b.chat_id === '-100999').map(b => b.text))
+      .toEqual([expect.stringContaining('731904'), expect.stringContaining('158291')]);
+  });
+
+  it('sends again from the next source when a delivery failed', async () => {
+    dests = [destination(), junk()];
+    fetchMock.mockResolvedValueOnce(fail(400));
+    const first = await junkMail([spam], 'verdict');
+    expect(first.deliveries[0]).toMatchObject({ sent: [], error: expect.stringContaining('400') });
+    const second = await junkMail([spam], 'folder');
+    expect(second.deliveries[0].sent).toHaveLength(1);
+  });
+
+  it('records nothing for codes while no junk destination is chosen: the code path is as before', async () => {
+    dests = [destination(), codes()];
+    await send([codeMail]);
+    await send([codeMail]);
+    expect(sentTo(TOKEN).filter(b => b.chat_id === '-100999')).toHaveLength(2);
+  });
+
+  it('drops a queued junk message, with a warning, once its destination is no longer the junk destination', async () => {
+    const junkRow = junk();
+    dests = [destination(), junkRow];
+    const gate = pending();
+    fetchMock.mockImplementationOnce(() => gate.promise);
+    const head = sendTelegram(JUNK_TOKEN, { chat_id: '-100555', text: 'queue head' });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const queued = junkMail([spam]);
+    await vi.waitFor(() => expect(query.mock.calls.some(([sql]) => sql.includes('FROM messages'))).toBe(true));
+    junkRow.receives_junk = false;
+    gate.release(ok());
+    await Promise.all([head, queued]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('no longer the junk destination'));
+  });
+
+  it('drops a queued code copy once its destination is no longer the code destination', async () => {
+    const codeRow = codes();
+    dests = [destination(), codeRow, junk()];
+    const gate = pending();
+    fetchMock.mockImplementation(async url => (url.includes(TOKEN) && fetchMock.mock.calls.length === 1 ? gate.promise : ok()));
+    const head = sendTelegram(TOKEN, { chat_id: '-100999', text: 'queue head' });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const queued = junkMail([codeMail]);
+    await vi.waitFor(() => expect(junkSends()).toHaveLength(1));
+    codeRow.receives_codes = false;
+    gate.release(ok());
+    await Promise.all([head, queued]);
+    expect(sentTo(TOKEN)).toHaveLength(1);
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('no longer the code destination'));
   });
 
   it('does not send a code to the code destination twice when the Inbox notification already did', async () => {
@@ -969,14 +1033,27 @@ describe('junk destination', () => {
       expect(sentTo(TOKEN).map(b => b.chat_id).sort()).toEqual(['-100999', '42']);
     });
 
-    it('keeps the ordinary notification, with a warning, when the verdict is not ready in time', async () => {
+    it('sends other mail at once, and waits at most 2 seconds for a message\'s own verdict', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       dests = [destination(), junk()];
-      const result = inbox([codeMail], { j2: new Promise(() => {}) });
-      await vi.advanceTimersByTimeAsync(5000);
+      const result = inbox([codeMail, ham], { j2: new Promise(() => {}) });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(messagesSent().map(b => b.text)).toEqual([expect.stringContaining('Lunch')]);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(messagesSent()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
       await result;
-      expect(sentTo(TOKEN).map(b => b.chat_id)).toEqual(['42']);
+      expect(messagesSent().map(b => b.text)).toEqual([expect.stringContaining('Lunch'), expect.stringContaining('Sign in')]);
       expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('spam verdict'));
+    });
+
+    it('never sends mail already judged spam as ordinary mail when another verdict times out', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      dests = [destination(), junk()];
+      const result = inbox([codeMail, ham], { j2: Promise.resolve('spam'), h1: new Promise(() => {}) });
+      await vi.advanceTimersByTimeAsync(2000);
+      await result;
+      expect(messagesSent().map(b => b.text)).toEqual([expect.stringContaining('Lunch')]);
     });
   });
 

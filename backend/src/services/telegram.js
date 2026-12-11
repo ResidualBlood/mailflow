@@ -75,17 +75,17 @@ export function extractVerificationCode(text) {
 const flat = (value, max) => clip(String(value ?? '').replace(/\s+/g, ' ').trim(), max);
 
 const locales = {
-  en: { continued: '(continued)', part: 'Part {n}', truncated: '(truncated)', analysisFailed: 'AI analysis failed: {reason}', junkFolder: '{account} Junk', junkVerdict: 'MailFlow marked as spam', fromJunk: 'From Junk' },
-  zhCN: { continued: '（未完待续）', part: '第 {n} 部分', truncated: '（已截断）', analysisFailed: 'AI 解读失败：{reason}', junkFolder: '{account} 垃圾箱', junkVerdict: 'MailFlow 判为垃圾', fromJunk: '来自垃圾箱' },
-  de: { continued: '(Fortsetzung folgt)', part: 'Teil {n}', truncated: '(gekürzt)', analysisFailed: 'KI-Auswertung fehlgeschlagen: {reason}', junkFolder: '{account} Spam-Ordner', junkVerdict: 'Von MailFlow als Spam erkannt', fromJunk: 'Aus dem Spam-Ordner' },
-  fr: { continued: '(à suivre)', part: 'Partie {n}', truncated: '(tronqué)', analysisFailed: 'Échec de l’analyse IA : {reason}', junkFolder: 'Indésirables {account}', junkVerdict: 'Classé comme spam par MailFlow', fromJunk: 'Depuis les indésirables' },
-  es: { continued: '(continúa)', part: 'Parte {n}', truncated: '(truncado)', analysisFailed: 'Falló el análisis de IA: {reason}', junkFolder: 'Correo no deseado de {account}', junkVerdict: 'MailFlow lo marcó como spam', fromJunk: 'Del correo no deseado' },
-  it: { continued: '(continua)', part: 'Parte {n}', truncated: '(troncato)', analysisFailed: 'Analisi IA non riuscita: {reason}', junkFolder: 'Posta indesiderata {account}', junkVerdict: 'Segnato come spam da MailFlow', fromJunk: 'Dalla posta indesiderata' },
-  ru: { continued: '(продолжение следует)', part: 'Часть {n}', truncated: '(обрезано)', analysisFailed: 'Не удалось выполнить разбор ИИ: {reason}', junkFolder: 'Спам {account}', junkVerdict: 'MailFlow счёл это спамом', fromJunk: 'Из папки «Спам»' },
-  pl: { continued: '(ciąg dalszy nastąpi)', part: 'Część {n}', truncated: '(obcięto)', analysisFailed: 'Analiza AI nie powiodła się: {reason}', junkFolder: 'Spam {account}', junkVerdict: 'MailFlow uznał to za spam', fromJunk: 'Z folderu Spam' },
-  cs: { continued: '(pokračování příště)', part: 'Část {n}', truncated: '(zkráceno)', analysisFailed: 'Rozbor AI selhal: {reason}', junkFolder: 'Nevyžádaná pošta {account}', junkVerdict: 'MailFlow to označil jako spam', fromJunk: 'Z nevyžádané pošty' },
-  ptBR: { continued: '(continua)', part: 'Parte {n}', truncated: '(truncado)', analysisFailed: 'Falha na análise de IA: {reason}', junkFolder: 'Lixo eletrônico de {account}', junkVerdict: 'O MailFlow marcou como spam', fromJunk: 'Do lixo eletrônico' },
-  ko: { continued: '(계속)', part: '{n}부', truncated: '(잘림)', analysisFailed: 'AI 분석 실패: {reason}', junkFolder: '{account} 스팸함', junkVerdict: 'MailFlow가 스팸으로 판단', fromJunk: '스팸함에서' },
+  en: { continued: '(continued)', part: 'Part {n}', truncated: '(truncated)', analysisFailed: 'AI analysis failed: {reason}', junkFolder: '{account} Junk', junkVerdict: 'MailFlow marked as spam', fromJunk: 'From Junk', junkCodeWarning: 'From Junk: may be phishing. Check the sender before using it.', spamCodeWarning: 'Marked as spam: may be phishing. Check the sender before using it.' },
+  zhCN: { continued: '（未完待续）', part: '第 {n} 部分', truncated: '（已截断）', analysisFailed: 'AI 解读失败：{reason}', junkFolder: '{account} 垃圾箱', junkVerdict: 'MailFlow 判为垃圾', fromJunk: '来自垃圾箱', junkCodeWarning: '来自垃圾箱，可能是钓鱼，核对发件人后再用', spamCodeWarning: '被判为垃圾，可能是钓鱼，核对发件人后再用' },
+  de: { continued: '(Fortsetzung folgt)', part: 'Teil {n}', truncated: '(gekürzt)', analysisFailed: 'KI-Auswertung fehlgeschlagen: {reason}', junkFolder: '{account} Spam-Ordner', junkVerdict: 'Von MailFlow als Spam erkannt', fromJunk: 'Aus dem Spam-Ordner', junkCodeWarning: 'Aus dem Spam-Ordner: möglicherweise Phishing. Prüfen Sie den Absender, bevor Sie ihn verwenden.', spamCodeWarning: 'Als Spam erkannt: möglicherweise Phishing. Prüfen Sie den Absender, bevor Sie ihn verwenden.' },
+  fr: { continued: '(à suivre)', part: 'Partie {n}', truncated: '(tronqué)', analysisFailed: 'Échec de l’analyse IA : {reason}', junkFolder: 'Indésirables {account}', junkVerdict: 'Classé comme spam par MailFlow', fromJunk: 'Depuis les indésirables', junkCodeWarning: 'Depuis les indésirables : peut-être de l’hameçonnage. Vérifiez l’expéditeur avant de l’utiliser.', spamCodeWarning: 'Classé comme spam : peut-être de l’hameçonnage. Vérifiez l’expéditeur avant de l’utiliser.' },
+  es: { continued: '(continúa)', part: 'Parte {n}', truncated: '(truncado)', analysisFailed: 'Falló el análisis de IA: {reason}', junkFolder: 'Correo no deseado de {account}', junkVerdict: 'MailFlow lo marcó como spam', fromJunk: 'Del correo no deseado', junkCodeWarning: 'Del correo no deseado: puede ser phishing. Comprueba el remitente antes de usarlo.', spamCodeWarning: 'Marcado como spam: puede ser phishing. Comprueba el remitente antes de usarlo.' },
+  it: { continued: '(continua)', part: 'Parte {n}', truncated: '(troncato)', analysisFailed: 'Analisi IA non riuscita: {reason}', junkFolder: 'Posta indesiderata {account}', junkVerdict: 'Segnato come spam da MailFlow', fromJunk: 'Dalla posta indesiderata', junkCodeWarning: 'Dalla posta indesiderata: potrebbe essere phishing. Controlla il mittente prima di usarlo.', spamCodeWarning: 'Segnato come spam: potrebbe essere phishing. Controlla il mittente prima di usarlo.' },
+  ru: { continued: '(продолжение следует)', part: 'Часть {n}', truncated: '(обрезано)', analysisFailed: 'Не удалось выполнить разбор ИИ: {reason}', junkFolder: 'Спам {account}', junkVerdict: 'MailFlow счёл это спамом', fromJunk: 'Из папки «Спам»', junkCodeWarning: 'Из папки «Спам»: возможно, фишинг. Проверьте отправителя, прежде чем использовать код.', spamCodeWarning: 'Признано спамом: возможно, фишинг. Проверьте отправителя, прежде чем использовать код.' },
+  pl: { continued: '(ciąg dalszy nastąpi)', part: 'Część {n}', truncated: '(obcięto)', analysisFailed: 'Analiza AI nie powiodła się: {reason}', junkFolder: 'Spam {account}', junkVerdict: 'MailFlow uznał to za spam', fromJunk: 'Z folderu Spam', junkCodeWarning: 'Z folderu Spam: może to być phishing. Sprawdź nadawcę przed użyciem.', spamCodeWarning: 'Uznane za spam: może to być phishing. Sprawdź nadawcę przed użyciem.' },
+  cs: { continued: '(pokračování příště)', part: 'Část {n}', truncated: '(zkráceno)', analysisFailed: 'Rozbor AI selhal: {reason}', junkFolder: 'Nevyžádaná pošta {account}', junkVerdict: 'MailFlow to označil jako spam', fromJunk: 'Z nevyžádané pošty', junkCodeWarning: 'Z nevyžádané pošty: může jít o phishing. Před použitím ověřte odesílatele.', spamCodeWarning: 'Označeno jako spam: může jít o phishing. Před použitím ověřte odesílatele.' },
+  ptBR: { continued: '(continua)', part: 'Parte {n}', truncated: '(truncado)', analysisFailed: 'Falha na análise de IA: {reason}', junkFolder: 'Lixo eletrônico de {account}', junkVerdict: 'O MailFlow marcou como spam', fromJunk: 'Do lixo eletrônico', junkCodeWarning: 'Do lixo eletrônico: pode ser phishing. Confira o remetente antes de usar.', spamCodeWarning: 'Marcado como spam: pode ser phishing. Confira o remetente antes de usar.' },
+  ko: { continued: '(계속)', part: '{n}부', truncated: '(잘림)', analysisFailed: 'AI 분석 실패: {reason}', junkFolder: '{account} 스팸함', junkVerdict: 'MailFlow가 스팸으로 판단', fromJunk: '스팸함에서', junkCodeWarning: '스팸함에서 온 메일: 피싱일 수 있습니다. 사용하기 전에 보낸 사람을 확인하세요.', spamCodeWarning: '스팸으로 판단된 메일: 피싱일 수 있습니다. 사용하기 전에 보낸 사람을 확인하세요.' },
 };
 const localeText = language => locales[Object.hasOwn(locales, language) ? language : 'en'];
 
@@ -99,13 +99,14 @@ export function cleanAiText(raw) {
     .trim();
 }
 
-export function telegramMessage({ label, account, sender, subject, excerpt, excerptLength = 1500, code, summary }) {
+export function telegramMessage({ label, account, sender, subject, excerpt, excerptLength = 1500, code, warning, summary }) {
   const lines = [];
   if (label) lines.push(`🏷 <b>${escapeHtml(flat(label, 60))}</b>`);
   lines.push(`📥 <b>${escapeHtml(flat(account || 'MailFlow', 200))}</b>`);
   if (sender) lines.push(`👤 ${escapeHtml(flat(sender, 320))}`);
   lines.push(`✉️ <b>${escapeHtml(flat(subject || '(no subject)', 400))}</b>`);
   if (code) lines.push(`🔑 <code>${escapeHtml(code)}</code>`);
+  if (code && warning) lines.push(`⚠️ ${escapeHtml(flat(warning, 200))}`);
   if (summary) lines.push(`🤖 <i>${escapeHtml(flat(summary, 300))}</i>`);
   if (excerpt && excerptLength > 0) lines.push('', `<blockquote>${escapeHtml(flat(excerpt, excerptLength))}</blockquote>`);
   return lines.join('\n');
@@ -618,8 +619,11 @@ function plan(userId, destinations, alertMessages, routes) {
   return { plans, chats, codeTarget: codeRow ? target(codeRow) : null };
 }
 
+const ROLES = { junk: 'receives_junk', code: 'receives_codes' };
+
 // Checked again right before each queued send or retry, since a message can wait long behind a 429.
-function stillCurrent(userId, row) {
+// A send for a role (the junk or the code destination) is dropped once the destination lost it.
+function stillCurrent(userId, row, role) {
   return async () => {
     let fresh;
     try {
@@ -630,6 +634,10 @@ function stillCurrent(userId, row) {
     }
     const current = !!fresh?.enabled && chatKey(fresh) === chatKey(row);
     if (!current) console.warn(`Telegram message to destination ${row.id} dropped: it was disabled, deleted or moved to another chat`);
+    else if (role && !fresh[ROLES[role]]) {
+      console.warn(`Telegram message to destination ${row.id} dropped: it is no longer the ${role} destination`);
+      return false;
+    }
     return current;
   };
 }
@@ -640,60 +648,97 @@ async function currentDestination(userId, row) {
   return ready(fresh);
 }
 
-// What already went out from Junk, and which codes already reached the code destination, by
-// account and Message-ID. Mail MailFlow judged spam and then moved to Junk turns up from both
-// sources, and a code in Inbox mail judged spam turns up from the Inbox and from Junk; each goes
-// out once. Mail without a Message-ID is never matched up, so it is never held back.
+// What already went out from Junk, and which codes already reached the code destination, used
+// only while a junk destination is in use. A message is one account, folder and UID (and its
+// Message-ID), so two deliveries sharing a Message-ID stay two. A message the verdict sent from
+// the Inbox and, after a timed-out verdict, the ordinary notification sent there too is the same
+// message; one moved into Junk is matched up by the sync instead, which does not take it for new.
+// Only a delivery that reached Telegram is kept; while one is under way the other source waits
+// its turn out, and a failed one leaves the message free for the next source.
 const ANNOUNCED_TTL_MS = 24 * 60 * 60 * 1000;
 const ANNOUNCED_MAX = 5000;
 const announced = new Map();
 
-function firstAnnouncement(kind, userId, message) {
-  const messageId = String(message?.messageId || '').trim().toLowerCase();
-  if (!message?.accountId || !messageId) return true;
-  const key = `${kind}|${userId}|${message.accountId}|${messageId}`;
+function announcementKey(kind, userId, message) {
+  if (!message?.accountId || !message.folder || message.uid == null) return null;
+  return `${kind}|${userId}|${message.accountId}|${message.folder}|${message.uid}|${String(message.messageId || '').trim().toLowerCase()}`;
+}
+
+function keepAnnouncement(key) {
   const now = Date.now();
-  if ((announced.get(key) || 0) > now) return false;
   announced.delete(key);
-  announced.set(key, now + ANNOUNCED_TTL_MS);
-  for (const [old, until] of announced) {
-    if (announced.size <= ANNOUNCED_MAX && until > now) break;
+  announced.set(key, { until: now + ANNOUNCED_TTL_MS });
+  for (const [old, held] of announced) {
+    if (announced.size <= ANNOUNCED_MAX && (held.sending || held.until > now)) break;
     announced.delete(old);
   }
-  return true;
+}
+
+// null when the message already went out, or is going out, for this kind. Otherwise a function to
+// call with whether it reached Telegram; only the first call counts.
+function claimAnnouncement(kind, userId, message) {
+  const key = announcementKey(kind, userId, message);
+  if (!key) return () => {};
+  const held = announced.get(key);
+  if (held && (held.sending || held.until > Date.now())) return null;
+  announced.set(key, { sending: true });
+  let settled = false;
+  return delivered => {
+    if (settled) return;
+    settled = true;
+    if (delivered) keepAnnouncement(key);
+    else announced.delete(key);
+  };
+}
+
+function recordAnnouncement(kind, userId, message) {
+  const key = announcementKey(kind, userId, message);
+  if (key) keepAnnouncement(key);
 }
 
 export function clearTelegramAnnouncements() {
   announced.clear();
 }
 
-const SPAM_VERDICT_WAIT_MS = 5000;
-
-// With a junk destination, Inbox mail MailFlow judges spam goes there (notifyTelegramJunk) and
-// not out as ordinary mail, its code included. A verdict not stored within the wait counts as
-// not spam, so mail is never held back on a classifier that is slow or failing.
-async function withoutSpam(userId, destinations, alertMessages, routes, spamVerdicts) {
-  const pending = alertMessages.map(m => spamVerdicts?.get(m.id));
-  if (!pending.some(Boolean) || !usable(destinations.find(d => d.receives_junk))) return { alertMessages, routes };
-  const { value: verdicts, error } = await settleWithin(Promise.all(pending), SPAM_VERDICT_WAIT_MS);
-  if (error) {
-    console.warn(`Telegram notification for user ${userId} sent without waiting longer for the spam verdict: ${error.message}`);
-    return { alertMessages, routes };
-  }
-  const keep = verdicts.map(v => v !== 'spam');
-  return { alertMessages: alertMessages.filter((_, i) => keep[i]), routes: alertMessages.map((_, i) => routes[i]).filter((_, i) => keep[i]) };
-}
+const SPAM_VERDICT_WAIT_MS = 2000;
 
 // alertMessages are the arrivals that already passed the inbox rules' notification settings, the
 // same set Web Push and the webhook announce; routes[i] are the notify rule settings that matched
 // alertMessages[i], in rule order. Every message goes out on its own: the notification first, from
 // what is stored and whatever part of the body arrives in time, and AI results after it.
-export async function notifyTelegram({ userId, accountName, alertMessages: arrivals, routes: arrivalRoutes = [], spamVerdicts }) {
+//
+// spamVerdicts maps a message id to the promise of its antispam verdict. With a junk destination,
+// Inbox mail MailFlow judges spam goes there (notifyTelegramJunk) and not out as ordinary mail,
+// its code included. Only a message with a verdict still to come waits, for at most 2 seconds;
+// the others go at once. A verdict not in by then counts as not spam, so mail is never held back
+// on a classifier that is slow or failing.
+export async function notifyTelegram({ userId, accountName, alertMessages, routes = [], spamVerdicts }) {
   const started = Date.now();
-  const deadline = started + DELIVERY_BUDGET_MS;
   const destinations = await userDestinations(userId);
-  const { alertMessages, routes } = await withoutSpam(userId, destinations, arrivals, arrivalRoutes, spamVerdicts);
-  if (!alertMessages.length) return { skipped: 'spam' };
+  const junkOn = usable(destinations.find(d => d.receives_junk));
+  const verdicts = junkOn ? alertMessages.map(m => spamVerdicts?.get(m.id)) : [];
+  if (!verdicts.some(Boolean)) return deliverNewMail({ userId, accountName, started, destinations, junkOn, alertMessages, routes });
+  const send = indices => deliverNewMail({
+    userId, accountName, started, destinations, junkOn,
+    alertMessages: indices.map(i => alertMessages[i]), routes: indices.map(i => routes[i]),
+  });
+  const now = alertMessages.map((_, i) => i).filter(i => !verdicts[i]);
+  const runs = now.length ? [send(now)] : [];
+  verdicts.forEach((verdict, i) => {
+    if (!verdict) return;
+    runs.push((async () => {
+      const { value, error } = await settleWithin(verdict, SPAM_VERDICT_WAIT_MS);
+      if (value === 'spam') return { deliveries: [] };
+      if (error) console.warn(`Telegram notification for message ${alertMessages[i].id} sent without its spam verdict: ${error.message}`);
+      return send([i]);
+    })());
+  });
+  const results = await Promise.all(runs);
+  return { deliveries: results.flatMap(r => r.deliveries || []) };
+}
+
+async function deliverNewMail({ userId, accountName, started, destinations, junkOn, alertMessages, routes }) {
+  const deadline = started + DELIVERY_BUDGET_MS;
   const { plans, chats, codeTarget } = plan(userId, destinations, alertMessages, routes);
   if (!plans.size && !codeTarget) return { skipped: 'disabled' };
   const language = destinations[0].language || 'en';
@@ -779,6 +824,7 @@ export async function notifyTelegram({ userId, accountName, alertMessages: arriv
     if (error) console.warn(`Telegram notification for message ${message.id} to destination ${row.id} failed for user ${userId} after ${elapsed} ms: ${error}`);
     else console.info(`Telegram notification for message ${message.id} reached destination ${row.id} after ${elapsed} ms`);
     const recorded = cancelled ? null : recordDelivery(row.id, row.revision, error || null);
+    if (junkOn && content.code && sent.length && codeTarget && chatKey(row) === chatKey(codeTarget.row)) recordAnnouncement('code', userId, message);
     const result = { destinationId: row.id, messageId: message.id, sent, ...(error ? { error } : {}) };
     const ai = sent.length && aiFollowUp ? await followUp(target, item, content, fields, sent) : {};
     await recorded;
@@ -806,10 +852,17 @@ export async function notifyTelegram({ userId, accountName, alertMessages: arriv
   };
 
   const codeDeliveries = codeTarget ? alertMessages.map(async (_, index) => {
-    if (!(await contentOf(index)).code) return null;
-    const first = firstAnnouncement('code', userId, alertMessages[index]);
-    if (chats[index].has(chatKey(codeTarget.row)) || !first) return null;
-    return deliverOne(codeTarget, { index, route: { ai: 'off' } }, { aiFollowUp: false });
+    if (chats[index].has(chatKey(codeTarget.row)) || !(await contentOf(index)).code) return null;
+    if (!junkOn) return deliverOne(codeTarget, { index, route: { ai: 'off' } }, { aiFollowUp: false });
+    const claim = claimAnnouncement('code', userId, alertMessages[index]);
+    if (!claim) return null;
+    let result = null;
+    try {
+      result = await deliverOne(codeTarget, { index, route: { ai: 'off' } }, { aiFollowUp: false });
+      return result;
+    } finally {
+      claim(!!result?.sent.length);
+    }
   }) : [];
   const results = await Promise.all([...codeDeliveries, ...[...plans.values()].map(deliverDestination)]);
   return { deliveries: results.flat().filter(Boolean) };
@@ -837,54 +890,73 @@ export async function notifyTelegramJunk({ userId, accountName, source, messages
   const junkTarget = target(destinations.find(d => d.receives_junk));
   if (!junkTarget) return { skipped: 'disabled' };
   const codeRow = destinations.find(d => d.receives_codes);
-  const codeTarget = codeRow && chatKey(codeRow) !== chatKey(junkTarget.row) ? target(codeRow) : null;
-  const fresh = messages.filter(m => firstAnnouncement('junk', userId, m));
+  const codeInJunkChat = usable(codeRow) && chatKey(codeRow) === chatKey(junkTarget.row);
+  const codeTarget = codeRow && !codeInJunkChat ? target(codeRow) : null;
+  const claims = messages.map(m => claimAnnouncement('junk', userId, m));
+  const fresh = messages.filter((_, i) => claims[i]);
+  const freshClaims = claims.filter(Boolean);
   if (!fresh.length) return { skipped: 'duplicate' };
 
-  const language = destinations[0].language || 'en';
-  const text = localeText(language);
-  const label = source === 'verdict' ? text.junkVerdict : text.junkFolder.replace('{account}', flat(accountName || 'MailFlow', 40));
-  const codeLabel = source === 'verdict' ? text.junkVerdict : text.fromJunk;
-  const rows = await storedRows(fresh.map(m => m.id).filter(Boolean));
-  const fetchFrom = Math.max(0, fresh.length - BODY_FETCH_LIMIT);
-  const contents = fresh.map((message, index) => {
-    const fetchMs = index >= fetchFrom ? Math.min(BODY_FETCH_TIMEOUT_MS, deadline - MINIMAL_MESSAGE_MARGIN_MS - Date.now()) : 0;
-    return messageContent(message, rows.get(message.id), fetchMs).then(content => ({
-      ...content, code: extractVerificationCode(`${message.subject || ''}\n${content.text || content.snippet}`),
+  try {
+    const language = destinations[0].language || 'en';
+    const text = localeText(language);
+    const label = source === 'verdict' ? text.junkVerdict : text.junkFolder.replace('{account}', flat(accountName || 'MailFlow', 40));
+    const codeLabel = source === 'verdict' ? text.junkVerdict : text.fromJunk;
+    const warning = source === 'verdict' ? text.spamCodeWarning : text.junkCodeWarning;
+    const rows = await storedRows(fresh.map(m => m.id).filter(Boolean));
+    const fetchFrom = Math.max(0, fresh.length - BODY_FETCH_LIMIT);
+    const contents = fresh.map((message, index) => {
+      const fetchMs = index >= fetchFrom ? Math.min(BODY_FETCH_TIMEOUT_MS, deadline - MINIMAL_MESSAGE_MARGIN_MS - Date.now()) : 0;
+      return messageContent(message, rows.get(message.id), fetchMs).then(content => ({
+        ...content, code: extractVerificationCode(`${message.subject || ''}\n${content.text || content.snippet}`),
+      }));
+    });
+
+    const deliver = async ({ row, token }, message, content, fieldLabel, role) => {
+      const sender = message.fromName && message.fromEmail ? `${message.fromName} <${message.fromEmail}>` : message.fromName || message.fromEmail || '';
+      const { sent, error, cancelled } = await sendParts({ row, token }, telegramMessage({
+        label: fieldLabel, account: accountName, sender, subject: message.subject,
+        excerpt: content.snippet || content.text, excerptLength: Math.min(row.excerpt_length, JUNK_EXCERPT_MAX), code: content.code, warning,
+      }), { parseMode: 'HTML', split: row.split_long, language, urgent: !!content.code, check: stillCurrent(userId, row, role) });
+      if (error) console.warn(`Telegram junk notification for message ${message.id} to destination ${row.id} failed for user ${userId} after ${Date.now() - started} ms: ${error}`);
+      else console.info(`Telegram junk notification for message ${message.id} reached destination ${row.id} after ${Date.now() - started} ms`);
+      if (!cancelled) await recordDelivery(row.id, row.revision, error || null);
+      return { destinationId: row.id, messageId: message.id, sent, ...(error ? { error } : {}) };
+    };
+
+    // As for new mail: above the destination's message limit, older mail without a code is counted.
+    const limit = junkTarget.row.batch_limit;
+    const results = await Promise.all(fresh.map(async (message, index) => {
+      const content = await contents[index];
+      if (!content.code && index < fresh.length - limit) return [];
+      const sends = [deliver(junkTarget, message, content, label, 'junk').then(result => {
+        freshClaims[index](result.sent.length > 0);
+        if (content.code && codeInJunkChat && result.sent.length) recordAnnouncement('code', userId, message);
+        return result;
+      })];
+      const codeClaim = content.code && codeTarget ? claimAnnouncement('code', userId, message) : null;
+      if (codeClaim) {
+        sends.push(deliver(codeTarget, message, content, codeLabel, 'code').then(result => {
+          codeClaim(result.sent.length > 0);
+          return result;
+        }).finally(() => codeClaim(false)));
+      }
+      return Promise.all(sends);
     }));
-  });
-
-  const deliver = async ({ row, token }, message, content, fieldLabel) => {
-    const sender = message.fromName && message.fromEmail ? `${message.fromName} <${message.fromEmail}>` : message.fromName || message.fromEmail || '';
-    const { sent, error, cancelled } = await sendParts({ row, token }, telegramMessage({
-      label: fieldLabel, account: accountName, sender, subject: message.subject,
-      excerpt: content.snippet || content.text, excerptLength: Math.min(row.excerpt_length, JUNK_EXCERPT_MAX), code: content.code,
-    }), { parseMode: 'HTML', split: row.split_long, language, urgent: !!content.code, check: stillCurrent(userId, row) });
-    if (error) console.warn(`Telegram junk notification for message ${message.id} to destination ${row.id} failed for user ${userId} after ${Date.now() - started} ms: ${error}`);
-    else console.info(`Telegram junk notification for message ${message.id} reached destination ${row.id} after ${Date.now() - started} ms`);
-    if (!cancelled) await recordDelivery(row.id, row.revision, error || null);
-    return { destinationId: row.id, messageId: message.id, sent, ...(error ? { error } : {}) };
-  };
-
-  // As for new mail: above the destination's message limit, older mail without a code is counted.
-  const limit = junkTarget.row.batch_limit;
-  const results = await Promise.all(fresh.map(async (message, index) => {
-    const content = await contents[index];
-    const out = [];
-    const firstCode = !!content.code && firstAnnouncement('code', userId, message);
-    if (index >= fresh.length - limit || content.code) out.push(deliver(junkTarget, message, content, label));
-    if (firstCode && codeTarget) out.push(deliver(codeTarget, message, content, codeLabel));
-    return Promise.all(out);
-  }));
-  const deliveries = results.flat();
-  const counted = (await Promise.all(contents)).filter((c, index) => !c.code && index < fresh.length - limit).length;
-  if (counted) {
-    const count = await sendParts(junkTarget, `🗑 ${escapeHtml(webhookText(language, { account: flat(label, 200), count: counted }).title)}`,
-      { parseMode: 'HTML', language, check: stillCurrent(userId, junkTarget.row) });
-    if (count.error) console.warn(`Telegram junk count to destination ${junkTarget.row.id} failed for user ${userId}: ${count.error}`);
-    deliveries.push({ destinationId: junkTarget.row.id, count: counted, sent: count.sent, ...(count.error ? { error: count.error } : {}) });
+    const deliveries = results.flat();
+    const counted = (await Promise.all(contents)).map((c, index) => (!c.code && index < fresh.length - limit ? index : -1)).filter(i => i >= 0);
+    if (counted.length) {
+      const count = await sendParts(junkTarget, `🗑 ${escapeHtml(webhookText(language, { account: flat(label, 200), count: counted.length }).title)}`,
+        { parseMode: 'HTML', language, check: stillCurrent(userId, junkTarget.row, 'junk') });
+      if (count.error) console.warn(`Telegram junk count to destination ${junkTarget.row.id} failed for user ${userId}: ${count.error}`);
+      for (const index of counted) freshClaims[index](count.sent.length > 0);
+      deliveries.push({ destinationId: junkTarget.row.id, count: counted.length, sent: count.sent, ...(count.error ? { error: count.error } : {}) });
+    }
+    return { deliveries };
+  } finally {
+    // A message that did not settle above (an error on the way) did not reach Telegram.
+    for (const claim of freshClaims) claim(false);
   }
-  return { deliveries };
 }
 
 // Plain text, no parse mode, so callers never need to escape anything. Without a destination id it

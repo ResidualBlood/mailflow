@@ -23,6 +23,7 @@ import { query } from './db.js';
 import { parseMessage } from './messageParser.js';
 import { classifyAndTagMessage } from './spamPipeline.js';
 import { notifyJunkMail, notifyNewMail } from './notifyNewMail.js';
+import { clearCarries, rememberDroppedRows } from './movedRowCarry.js';
 
 const account = { id: 'acct-junk', user_id: 'u1', name: 'Gmail', imap_host: 'imap.gmail.com', email_address: 'me@example.test', antispam_enabled: true, folder_mappings: {} };
 
@@ -30,7 +31,7 @@ const account = { id: 'acct-junk', user_id: 'u1', name: 'Gmail', imap_host: 'ima
 // path is flagged \Junk.
 function arrange({ folder = 'Junk', serverUids, cachedUids, junkPath = 'Junk', uidNext, read = [] }) {
   const cached = new Set(cachedUids);
-  const server = { uids: [...serverUids] };
+  const server = { uids: [...serverUids], uidNext };
   query.mockImplementation(async (sql, params) => {
     if (sql.includes('SELECT uid_validity, highest_modseq')) return { rows: [{ uid_validity: '7', highest_modseq: null }] };
     if (sql.includes('COALESCE(MAX(uid), 0)')) return { rows: [{ max_uid: cached.size ? Math.max(...cached) : 0 }] };
@@ -45,7 +46,7 @@ function arrange({ folder = 'Junk', serverUids, cachedUids, junkPath = 'Junk', u
     return { rows: [], rowCount: 0 };
   });
   parseMessage.mockImplementation(async msg => ({
-    uid: msg.uid, messageId: `<m${msg.uid}@x>`, subject: `Subject ${msg.uid}`, fromEmail: 'f@x', fromName: 'F',
+    uid: msg.uid, messageId: `<m${msg.uid}@x>`, subject: `Subject ${msg.uid}`, snippet: `Original text of ${msg.uid}`, fromEmail: 'f@x', fromName: 'F',
     to: [], cc: [], replyTo: [], date: new Date(), isRead: read.includes(msg.uid), isStarred: false,
     flags: [], parsedHeaders: {},
   }));
@@ -59,7 +60,7 @@ function arrange({ folder = 'Junk', serverUids, cachedUids, junkPath = 'Junk', u
   };
   const client = {
     get mailbox() {
-      return { path: folder, exists: server.uids.length, uidValidity: 7n, uidNext: uidNext ?? Math.max(0, ...server.uids) + 1, highestModseq: null };
+      return { path: folder, exists: server.uids.length, uidValidity: 7n, uidNext: server.uidNext ?? Math.max(0, ...server.uids) + 1, highestModseq: null };
     },
     noop: vi.fn(async () => true),
     getMailboxLock: vi.fn(async () => ({ release: vi.fn() })),
@@ -78,13 +79,14 @@ function arrange({ folder = 'Junk', serverUids, cachedUids, junkPath = 'Junk', u
   mgr.backfillMessages = vi.fn().mockResolvedValue();
   mgr.broadcast = vi.fn();
   mgr.prefetchNewMessageBodies = vi.fn(async () => {});
-  return { mgr, client, server };
+  return { mgr, client, server, cached };
 }
 
 const junkCalls = () => notifyJunkMail.mock.calls.map(([arg]) => ({ source: arg.source, uids: arg.messages.map(m => m.uid) }));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  clearCarries();
   classifyAndTagMessage.mockResolvedValue({ verdict: 'ham' });
 });
 
@@ -126,6 +128,27 @@ describe('new mail in Junk', () => {
     expect(junkCalls()).toEqual([{ source: 'folder', uids: [31] }]);
   });
 
+  it('does not take the floor back when the highest cached message is deleted', async () => {
+    // 31 is older mail the narrow scan left out; 32 is then deleted from the server and the cache.
+    const { mgr, client, server, cached } = arrange({ serverUids: [30, 31, 32], cachedUids: [30, 32], uidNext: 33 });
+    await mgr.syncMessages(account, client, 'Junk', 1, false, true);
+    server.uids.pop();
+    cached.delete(32);
+    await mgr.syncMessages(account, client, 'Junk', 1, false, true);
+    expect(client.fetch).toHaveBeenCalledWith('31:*', expect.anything(), { uid: true });
+    server.uids.push(33);
+    server.uidNext = 34;
+    await mgr.syncMessages(account, client, 'Junk', 1, false, true);
+    expect(junkCalls()).toEqual([{ source: 'folder', uids: [33] }]);
+  });
+
+  it('does not announce from Junk mail the auto-move filed there', async () => {
+    rememberDroppedRows('Junk', [{ account_id: account.id, message_id: '<m31@x>', date: null, spam_verdict: 'spam' }]);
+    const { mgr, client } = arrange({ serverUids: [30, 31, 32], cachedUids: [30] });
+    await mgr.syncMessages(account, client, 'Junk', 50, false, true);
+    expect(junkCalls()).toEqual([{ source: 'folder', uids: [32] }]);
+  });
+
   it('announces the first mail to reach a Junk folder that was empty when last synced', async () => {
     const { mgr, client, server } = arrange({ serverUids: [], cachedUids: [], uidNext: 40 });
     await mgr.syncMessages(account, client, 'Junk', 50, false, true);
@@ -137,7 +160,11 @@ describe('new mail in Junk', () => {
 
 describe('Inbox mail MailFlow judges spam', () => {
   it('is announced from the verdict, for new mail only', async () => {
-    classifyAndTagMessage.mockImplementation(async id => ({ verdict: id === 'row-12' || id === 'row-9' ? 'spam' : 'ham' }));
+    classifyAndTagMessage.mockImplementation(async (id, opts) => {
+      const verdict = id === 'row-12' || id === 'row-9' ? 'spam' : 'ham';
+      opts.onVerdict(verdict);
+      return { verdict };
+    });
     const { mgr, client } = arrange({ folder: 'INBOX', serverUids: [8, 9, 10, 11, 12], cachedUids: [8, 10] });
     await mgr.syncMessages(account, client, 'INBOX', 50, false, true);
     await vi.waitFor(() => expect(classifyAndTagMessage).toHaveBeenCalledTimes(3));
@@ -158,6 +185,17 @@ describe('Inbox mail MailFlow judges spam', () => {
     expect(alertMessages.map(m => m.id)).toEqual(['row-11', 'row-12']);
     expect(await spamVerdicts.get('row-12')).toBe('spam');
     expect(await spamVerdicts.get('row-11')).toBe('ham');
+  });
+
+  it('sends the junk notification as soon as the verdict is stored, with the original message, before any auto-move ends', async () => {
+    classifyAndTagMessage.mockImplementation((id, opts) => {
+      opts.onVerdict('spam');
+      return new Promise(() => {});
+    });
+    const { mgr, client } = arrange({ folder: 'INBOX', serverUids: [10, 11], cachedUids: [10] });
+    await mgr.syncMessages(account, client, 'INBOX', 50, false, true);
+    expect(junkCalls()).toEqual([{ source: 'verdict', uids: [11] }]);
+    expect(notifyJunkMail.mock.calls[0][0].messages[0]).toMatchObject({ id: 'row-11', folder: 'INBOX', uid: 11, snippet: 'Original text of 11', subject: 'Subject 11' });
   });
 
   it('settles a verdict that cannot be had as unknown', async () => {

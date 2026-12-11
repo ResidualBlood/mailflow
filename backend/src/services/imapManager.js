@@ -2169,12 +2169,16 @@ async function junkFolderPath(accountId) {
 const ARRIVAL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const deliveredRecently = msg => !msg.internalDate || Date.now() - new Date(msg.internalDate).getTime() < ARRIVAL_MAX_AGE_MS;
 
-// The UIDNEXT a completed sync of a folder saw, which marks where new mail starts once the folder
-// holds no message to go by.
-function noteSyncedUidNext(mgr, account, folder, mailbox) {
-  const uidNext = Number(mailbox?.uidNext);
-  if (!Number.isSafeInteger(uidNext) || uidNext < 1 || !mailbox.uidValidity) return;
-  (mgr._syncedUidNext ??= new Map()).set(`${account.id}\n${folder}`, { validity: String(mailbox.uidValidity), uidNext });
+// The UIDNEXT a completed sync of a folder saw when it selected the folder. Mail below it was
+// there before that sync, so it stays the floor for new mail when the highest cached UID drops
+// (a deletion) or there is none (an empty folder). It only ever rises within one UIDVALIDITY.
+function noteSyncedUidNext(mgr, account, folder, uidValidity, uidNext) {
+  if (!Number.isSafeInteger(uidNext) || uidNext < 1 || !uidValidity) return;
+  const key = `${account.id}\n${folder}`;
+  const known = mgr._syncedUidNext?.get(key);
+  const validity = String(uidValidity);
+  if (known?.validity === validity && known.uidNext >= uidNext) return;
+  (mgr._syncedUidNext ??= new Map()).set(key, { validity, uidNext });
 }
 
 // How long a reused pooled session gets to answer the NOOP that brings its view current.
@@ -5139,16 +5143,24 @@ export class ImapManager {
    * @param {Object} [opts]
    *   @param {boolean} [opts.deferAutoMove=false] — tag only, never move (backfill)
    */
-  // With notifySpam it returns a promise of the verdict, settled once it is stored (null when
-  // there is none), and announces mail judged spam to the Telegram junk destination.
+  // notifySpam is for new INBOX mail: it returns a promise of the verdict, settled once it is
+  // stored (null when there is none), and announces mail judged spam to the Telegram junk
+  // destination at that point, without waiting for the auto-move.
   maybeClassifyNewMessage(account, messageId, parsed, { deferAutoMove = false, notifySpam = false } = {}) {
     if (!account?.antispam_enabled) return undefined;
     let settle;
     const verdict = new Promise(resolve => { settle = resolve; });
+    const onVerdict = stored => {
+      settle(stored);
+      if (notifySpam && stored === 'spam') {
+        notifyJunkMail({ userId: account.user_id, accountName: account.name, source: 'verdict',
+          messages: [{ ...parsed, id: messageId, accountId: account.id, folder: 'INBOX' }] });
+      }
+    };
     classifyAndTagMessage(messageId, {
       headers: parsed?.parsedHeaders || [],
       deferAutoMove,
-      onVerdict: settle,
+      onVerdict,
       imap: {
         // Serialized per account (AUTO_MOVE_MAX_CONCURRENT_PER_ACCOUNT): the
         // classification above keeps running concurrently, only the IMAP move is
@@ -5169,13 +5181,7 @@ export class ImapManager {
         _guardMoveUid: (...args) => this._guardMoveUid(...args),
         _unguardMoveUid: (...args) => this._unguardMoveUid(...args),
       },
-    }).then(result => {
-      settle(result?.verdict ?? null);
-      if (notifySpam && result?.verdict === 'spam') {
-        notifyJunkMail({ userId: account.user_id, accountName: account.name, source: 'verdict',
-          messages: [{ ...parsed, id: messageId, accountId: account.id }] });
-      }
-    }).catch(err => {
+    }).then(() => settle(null)).catch(err => {
       settle(null);
       console.warn(`spam auto-classification failed (msg ${messageId}):`, err.message);
     });
@@ -5196,6 +5202,7 @@ export class ImapManager {
         const mailbox = client.mailbox;
         // A missing mailbox is unknown, never proof of an empty mailbox.
         if (!mailbox) return { insertedCount: 0, broadcastedNewMessages: false };
+        const selectedUidNext = Number(mailbox.uidNext);
 
         // UIDVALIDITY check — detects server-side mailbox rebuilds (migration, restore).
         // If UIDVALIDITY changed, all stored UIDs for this folder are invalid; purge them
@@ -5255,7 +5262,7 @@ export class ImapManager {
             uid_validity=COALESCE($3, uid_validity) WHERE account_id=$1 AND path=$2`,
           [account.id, folder, currentValidity]);
           await stampLastSync(account.id);
-          noteSyncedUidNext(this, account, folder, mailbox);
+          noteSyncedUidNext(this, account, folder, mailbox.uidValidity, selectedUidNext);
           return { insertedCount: 0, broadcastedNewMessages: false };
         }
 
@@ -5295,12 +5302,12 @@ export class ImapManager {
         );
         const maxKnownUid = Number(max_uid);
         // Mail above this UID has just arrived; the first sync of a folder, a new UID epoch and
-        // the holes a later pass fills hold none. An empty folder has no UID to go by, so the
-        // UIDNEXT its last completed sync saw stands in.
+        // the holes a later pass fills hold none. The UIDNEXT the last completed sync saw keeps it
+        // from dropping when the highest cached message is deleted, and stands in for an empty
+        // folder.
         const syncedUidNext = this._syncedUidNext?.get(`${account.id}\n${folder}`);
-        const arrivalFloor = uidValidityChanged ? null
-          : maxKnownUid > 0 ? maxKnownUid
-            : syncedUidNext && syncedUidNext.validity === String(currentValidity) ? syncedUidNext.uidNext - 1 : null;
+        const knownFloor = syncedUidNext?.validity === String(currentValidity) ? syncedUidNext.uidNext - 1 : 0;
+        const arrivalFloor = uidValidityChanged || (maxKnownUid === 0 && knownFloor === 0) ? null : Math.max(maxKnownUid, knownFloor);
         // Unread mail that just arrived in a folder other than INBOX, announced if it is Junk.
         const otherArrivals = [];
         // INBOX arrival id -> promise of its antispam verdict, for the notification.
@@ -5843,7 +5850,7 @@ export class ImapManager {
         // worked out from synced rows (routes/draft.js), so say when a Drafts folder gained rows.
         if (insertedCount > 0 && folder !== 'INBOX') await noteDraftsChanged(this, account, folder);
         await stampLastSync(account.id);
-        noteSyncedUidNext(this, account, folder, mailbox);
+        noteSyncedUidNext(this, account, folder, mailbox.uidValidity, selectedUidNext);
         return { insertedCount, broadcastedNewMessages };
       } finally {
         lock.release();

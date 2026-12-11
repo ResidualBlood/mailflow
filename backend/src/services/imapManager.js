@@ -19,7 +19,7 @@ import { recordBroadcast, recordWarning, recordSyncSignal } from './diagnosticsR
 import { decrypt } from './encryption.js';
 import { notifyNewMail } from './notifyNewMail.js';
 import { redactEmail } from '../utils/redact.js';
-import { adjustFolderCounts, resolveSpamFolder } from '../utils/mailUtils.js';
+import { adjustFolderCounts, resolveSpamFolder, resolveTrashFolder, resolveAllTrashPaths } from '../utils/mailUtils.js';
 import { getAccountAddresses } from './mailAccess.js';
 import { resolveForConnection, createPinnedLookup } from './hostValidation.js';
 import { getConnectionPolicy } from './connectionPolicy.js';
@@ -113,6 +113,13 @@ export async function dropBogusListPrefix(client, accountId, verdicts = listPref
 // host, retry once forcing IPv4-only, which sidesteps the stalled IPv6 handshake. Only a timeout
 // triggers the retry — refusals / auth / cert errors are not a family problem, so they propagate
 // unchanged. Returns a connected client the caller owns (it attaches its own 'close'/idle listeners).
+// Options for an account's persistent sync connection. A usesIdle:false provider gets no IDLE at
+// all on it, rather than imapflow's default one.
+export function persistentClientOpts(account, policy) {
+  const profile = providerProfile(account);
+  return { enableIdle: profile.usesIdle !== false, disableAutoIdle: profile.usesIdle === false, policy, idleKeepaliveMs: profile.idleKeepaliveMs };
+}
+
 async function connectImapClient(account, resolved, cfgOpts, timeoutMs, label) {
   const host = (account.imap_host || '').toLowerCase();
   let sawRefusal = false; // a provider refusal ('Connection not available' etc.) fired mid-attempt
@@ -405,6 +412,18 @@ export function persistentEligible(orderedHostAccountIds, accountId, cap) {
 // Global env default, parsed once at load. A provider profile MAY override per host via
 // `maxPersistentPerHost` (none do by default, so no provider is capped unless an operator opts in).
 const PERSISTENT_CAP_ENV = parsePersistentCap(process.env.IMAP_MAX_PERSISTENT_PER_HOST);
+
+// INBOX polling for statusPoll providers (#802). An error or a dropped connection slows the account
+// to STATUS_POLL_DEGRADED_MS, in case the provider is limiting us, until STATUS_POLL_RECOVER_AFTER
+// polls in a row succeed or the connection is replaced.
+export function parseStatusPollMs(raw) {
+  const n = Number.parseInt(raw, 10);
+  return Number.isInteger(n) && n >= 1000 ? n : 10000;
+}
+export const STATUS_POLL_MS = parseStatusPollMs(process.env.IMAP_STATUS_POLL_MS);
+export const STATUS_POLL_DEGRADED_MS = 30000;
+export const STATUS_POLL_RECOVER_AFTER = 3;
+const STATUS_POLL_TIMEOUT_MS = 15000;
 
 // Decide a folder's sync fetch strategy from its CONDSTORE modseq state. Pure and total so
 // it can be exhaustively unit-tested — it is the load-bearing correctness decision for delta
@@ -2066,7 +2085,7 @@ export async function ensureFreshToken(account) {
 // resolved comes from resolveForConnection(), which limits sockets to the validated
 // address set so DNS rebinding cannot change the target between validation and connect.
 // policy: result of getConnectionPolicy() — gates TLS verification override.
-export function makeClientCfg(account, resolved, { enableIdle = false, policy = {}, idleKeepaliveMs } = {}) {
+export function makeClientCfg(account, resolved, { enableIdle = false, disableAutoIdle = false, policy = {}, idleKeepaliveMs } = {}) {
   if (!policy.allowInsecureTls && !account.imap_tls) {
     throw new Error('Plain-text IMAP is not allowed: admin must enable "Allow insecure TLS"');
   }
@@ -2112,6 +2131,8 @@ export function makeClientCfg(account, resolved, { enableIdle = false, policy = 
   // the only one to complain: it drops a non-IDLE session after ~295s, producing an endless
   // reconnect loop.) MUST stay below MIN_SYNC_INTERVAL_MS — see the makeClientCfg tests.
   if (enableIdle) cfg.autoIdleDelay = AUTO_IDLE_DELAY_MS;
+  // Left unset, imapflow still enters IDLE after its default 15s of quiet.
+  if (disableAutoIdle) cfg.disableAutoIdle = true;
   // OAuth2 XOAUTH2 for Gmail and Microsoft
   if ((account.oauth_provider === 'google' || account.oauth_provider === 'microsoft')
       && account.oauth_access_token) {
@@ -2121,6 +2142,16 @@ export function makeClientCfg(account, resolved, { enableIdle = false, policy = 
     };
   }
   return cfg;
+}
+
+// Messages above maxUid in the selected mailbox, as a sequence set: for a newMailBySequence
+// provider (Tencent), whose UID FETCH n:* leaves out mail that has just arrived while SEARCH sees
+// it. UIDs ascend with sequence numbers, so they are the mailbox's last messages, and a FETCH by
+// sequence number from the first of them returns every one. null when the SEARCH finds none.
+async function sequenceSetAboveUid(client, maxUid) {
+  const seqs = await client.search({ uid: `${maxUid + 1}:*` });
+  if (!Array.isArray(seqs)) throw new Error(`New-mail SEARCH returned ${seqs}`);
+  return seqs.length ? `${Math.min(...seqs)}:*` : null;
 }
 
 // How long a reused pooled session gets to answer the NOOP that brings its view current.
@@ -2411,7 +2442,7 @@ export async function withFreshClient(account, fn, { stallTimeout = true, backgr
   // Work that already holds this account's pooled session and asks for another while the pool
   // is full would wait for itself: the session is released only when that work finishes. With
   // a pool of one (Yahoo, Zoho) this is certain. The folder integrity pass holds the pooled
-  // session (secondaryOverPool), and new INBOX mail it takes in runs the inbox rules, whose
+  // session, and new INBOX mail it takes in runs the inbox rules, whose
   // move then waited out ACQUIRE_TIMEOUT_MS and failed as busy, leaving the mail unfiled.
   // Such a nested request gets a one-off login instead, closed when it is done.
   if (pooledHolds.getStore()?.has(account.id) && poolIsFull(account)) {
@@ -2763,7 +2794,7 @@ async function fetchArrivals(client, toFolder, uidNext) {
 // it: in the destination it can belong to another message, which every later action on the row
 // would then reach (#665). So the message is FETCHed before the move and found among the
 // destination's arrivals afterwards, on the same session (pairMovedCopies).
-async function moveOneUid(client, uid, fromFolder, toFolder) {
+async function moveOneUid(client, uid, fromFolder, toFolder, moveOpts) {
   const follow = !client.capabilities?.has('UIDPLUS');
   let result;
   let uidNext = null;
@@ -2774,7 +2805,7 @@ async function moveOneUid(client, uid, fromFolder, toFolder) {
       uidNext = await uidNextOf(client, toFolder);
       if (uidNext != null) before = await fetchCopies(client, String(uid));
     }
-    result = await moveUids(client, String(uid), toFolder);
+    result = await moveUids(client, String(uid), toFolder, moveOpts);
   } finally {
     lock.release();
   }
@@ -2837,7 +2868,9 @@ export async function expungeUids(client, range) {
   }
 }
 
-async function moveUids(client, range, toFolder) {
+// `expunge: false` is for a noExpunge server (providers.js): without MOVE the source is only
+// flagged \Deleted after the copy, and left for the server to clean.
+async function moveUids(client, range, toFolder, { expunge = true } = {}) {
   // imapflow's own test for MOVE (hasCapability in lib/tools.js), where IMAP4rev2 includes
   // it. This must never say yes where imapflow says no, or its unchecked fallback runs.
   const caps = client.capabilities;
@@ -2847,6 +2880,12 @@ async function moveUids(client, range, toFolder) {
 
   const copied = await client.messageCopy(range, toFolder, { uid: true });
   if (!copied) return false;
+  if (!expunge) {
+    if ((await client.messageFlagsAdd([].concat(range).join(','), ['\\Deleted'], { uid: true })) === false) {
+      console.warn(`Move ${client.mailbox?.path} → ${toFolder} of UID(s) ${range}: copied, but the source could not be flagged \\Deleted — the message is now in both folders`);
+    }
+    return copied;
+  }
   // The copy has landed, so a failed delete leaves the message in both folders rather than
   // losing it. imapflow's fallback reports that as moved too; callers that retry a failed
   // move (snooze wake-up) would otherwise add another copy on every attempt.
@@ -2854,6 +2893,33 @@ async function moveUids(client, range, toFolder) {
     console.warn(`Emulated move ${client.mailbox?.path} → ${toFolder} of UID(s) ${range}: copied, but the source could not be deleted — the message is now in both folders`);
   }
   return copied;
+}
+
+const moveOptsFor = account => ({ expunge: !providerProfile(account).noExpunge });
+
+// On a noExpunge account (providers.js) a delete is a move to the server's Trash, and a delete from
+// Trash is refused with this code, before anything is sent: the server cleans its own Trash.
+export const TRASH_DELETE_UNSUPPORTED = 'trash_delete_unsupported';
+
+// Where a noExpunge account's deletes from `folder` go: the folder the server flags \Trash, else
+// the account's Trash as the routes resolve it. Throws TRASH_DELETE_UNSUPPORTED when `folder` is
+// that Trash or one the routes count as Trash, and an error when there is no Trash to move to.
+async function noExpungeTrash(client, account, folder) {
+  const listed = await client.list();
+  if (!Array.isArray(listed)) throw new Error('LIST failed, so the Trash folder is not known');
+  const trash = listed.find(b => b.specialUse === '\\Trash' && !b.flags?.has('\\Noselect'))?.path
+    ?? await resolveTrashFolder(account.id, account.folder_mappings);
+  if (folder === trash || (await resolveAllTrashPaths(account.id, account.folder_mappings)).has(folder)) {
+    throw Object.assign(new Error(`Not deleting from ${folder}: it is this account's Trash, which its server empties itself`), { code: TRASH_DELETE_UNSUPPORTED });
+  }
+  if (!trash) throw new Error(`No Trash folder to move the mail deleted from ${folder} to`);
+  return trash;
+}
+
+// expungeUids, or with `trash` (from noExpungeTrash) a move there that sends no EXPUNGE.
+async function deleteUids(client, range, trash) {
+  if (!trash) return expungeUids(client, range);
+  return (await moveUids(client, range, trash, { expunge: false })) !== false;
 }
 
 // Tells the user's tabs that a Drafts folder changed, so the Inbox re-checks its reply-draft
@@ -2955,6 +3021,8 @@ export class ImapManager {
     this._expungeDebounceTimers = new Map(); // accountId -> debounce timer for expunge reconciles
     this._pendingFlagSync = new Set(); // accountId — flag sync was skipped because a full sync was running; drain after sync
     this._pendingNewMail = new Set(); // accountId — new mail (EXISTS) arrived while a sync was running; sync again after it
+    this._statusPolls = new Map(); // accountId -> { timer, stopped, messages, uidNext } (statusPoll providers)
+    this._statusPollDegraded = new Set(); // accountId — INBOX polling slowed after an error
     // accountId -> how many times it was disconnected; a connect in flight stops when it changes.
     this._disconnectGeneration = new Map();
     // `${accountId}\n${folder}` -> how many mark-all-reads of it are still writing to the server.
@@ -3403,37 +3471,150 @@ export class ImapManager {
     }
   }
 
+  // The hand-off for new INBOX mail, whether an EXISTS or a STATUS poll noticed it.
+  _onNewMail(account, via, count, prevCount) {
+    // Push an optimistic delta to the frontend immediately so the unread badge
+    // updates without waiting for the full IMAP fetch + DB insert cycle.
+    // Guard on typeof prevCount: during initial mailbox select ImapFlow may
+    // emit exists with prevCount=undefined, which would produce a wrong delta.
+    if (typeof count === 'number' && typeof prevCount === 'number' && count > prevCount) {
+      this.broadcast(
+        { type: 'exists_hint', accountId: account.id, delta: count - prevCount },
+        account.user_id
+      );
+    }
+    if (this.syncingAccounts.has(account.id)) {
+      // The running sync may already have read the mailbox, so this message could miss it and
+      // wait for the next interval tick, a minute away. Two messages a moment apart, or new
+      // mail while a fresh account's first syncs run, did exactly that. Sync again once it ends.
+      this._pendingNewMail.add(account.id);
+      return;
+    }
+    // Named for the IMAP response that fired it, NOT for IDLE. An untagged EXISTS arrives
+    // during IDLE *or* as an unsolicited response to any polled command, so the old
+    // "IMAP IDLE:" prefix asserted push was working on connections that were only polling —
+    // which is precisely how a total absence of IDLE stayed invisible for months.
+    console.log(`IMAP ${via}: new mail for ${logAccount(account)} (${prevCount} → ${count})`);
+    this._syncTick(account).catch(err =>
+      console.warn(`${via}-triggered sync error for ${logAccount(account)}:`, err.message)
+    );
+  }
+
+  // New-mail detection for statusPoll providers, over the persistent connection: no extra login.
+  // With INBOX selected it sends NOOP, and the EXISTS that brings goes through the listener above:
+  // STATUS of the selected mailbox may answer from the session's frozen view (RFC 3501 6.3.10;
+  // measured on Yahoo, see refreshSelectedMailbox). Otherwise it asks STATUS INBOX, and also counts
+  // UIDNEXT growth with an unchanged count (a delivery and an expunge between two polls). A
+  // statusPollSelected provider (Tencent) never answers that NOOP with EXISTS, so it gets STATUS
+  // INBOX whichever mailbox is selected.
+  // Started on every connect and reconnect, at the normal interval: a failure slows only the
+  // connection it happened on.
+  _startStatusPoll(account) {
+    const profile = providerProfile(account);
+    if (!profile.statusPoll || this._pollOnlyAccounts.has(account.id)) return;
+    this._stopStatusPoll(account.id);
+    this._recoverStatusPoll(account, 'reconnected');
+    const state = { timer: null, stopped: false, busy: false, owed: false, okStreak: 0, messages: null, uidNext: null, statusInFlight: false };
+    this._statusPolls.set(account.id, state);
+    const schedule = () => {
+      if (state.stopped) return;
+      clearTimeout(state.timer);
+      const ms = this._statusPollDegraded.has(account.id) ? STATUS_POLL_DEGRADED_MS : STATUS_POLL_MS;
+      state.timer = setTimeout(() => { poll().finally(schedule); }, ms);
+    };
+    const poll = async () => {
+      if (state.stopped || state.busy || this.connectingAccounts.has(account.id)) return;
+      // The running sync owns the connection, and a poll queued behind its FETCH proves nothing.
+      // Owed instead, and run the moment the sync ends (_syncAgainIfMailArrived).
+      if (this.syncingAccounts.has(account.id)) { state.owed = true; return; }
+      state.owed = false;
+      state.busy = true;
+      const client = this.connections.get(account.id);
+      try {
+        if (!client || !client.usable) throw new Error('persistent connection lost');
+        if (client.mailbox?.path === 'INBOX' && !profile.statusPollSelected) {
+          await raceTimeout(refreshSelectedMailbox(client), STATUS_POLL_TIMEOUT_MS, 'NOOP poll');
+          state.messages = client.mailbox?.path === 'INBOX' ? client.mailbox.exists ?? null : null;
+          state.uidNext = null;
+        } else {
+          // imapflow also turns STATUS of the selected mailbox into an 'exists' event. The flag
+          // keeps the listener from starting a second sync for the mail this poll reports, and
+          // the session's own count stands in as the first poll's baseline, as that event would.
+          const sessionCount = client.mailbox?.path === 'INBOX' ? client.mailbox.exists : null;
+          const prevMessages = state.messages ?? (Number.isSafeInteger(sessionCount) ? sessionCount : null);
+          state.statusInFlight = true;
+          let status;
+          try {
+            status = await raceTimeout(client.status('INBOX', { messages: true, uidNext: true }), STATUS_POLL_TIMEOUT_MS, 'STATUS poll');
+          } finally {
+            state.statusInFlight = false;
+          }
+          if (state.stopped) return;
+          const messages = Number(status?.messages);
+          const uidNext = Number(status?.uidNext);
+          if (!Number.isSafeInteger(messages) || messages < 0) throw new Error('Incomplete STATUS response');
+          const grew = prevMessages !== null && (messages > prevMessages
+            || (Number.isSafeInteger(uidNext) && state.uidNext !== null && uidNext > state.uidNext));
+          if (grew) this._onNewMail(account, 'STATUS', messages, prevMessages);
+          state.messages = messages;
+          if (Number.isSafeInteger(uidNext)) state.uidNext = uidNext;
+        }
+        if (this._statusPollDegraded.has(account.id) && ++state.okStreak >= STATUS_POLL_RECOVER_AFTER) {
+          this._recoverStatusPoll(account, `${state.okStreak} polls in a row succeeded`);
+        }
+      } catch (err) {
+        if (state.stopped) return;
+        state.okStreak = 0;
+        const detail = extractImapError(err);
+        // A command that never answered still holds the connection's queue, and every later
+        // command, the next sync included, would wait behind it. Close it and let the sync's
+        // reconnect take over now, as the pool does with a refresh that timed out.
+        if (/^(NOOP|STATUS) poll timeout/.test(err?.message || '')
+          && client && this.connections.get(account.id) === client) {
+          this.connections.delete(account.id);
+          try { client.close(); } catch { /* already closed */ }
+          setImmediate(() => {
+            this._syncTick(account).catch(e => console.warn(`Reconnect after a stalled poll failed for ${logAccount(account)}:`, e.message));
+          });
+        }
+        if (this._statusPollDegraded.has(account.id)) {
+          logger.debug(`STATUS poll for ${logAccount(account)}: ${detail}`);
+          return;
+        }
+        this._statusPollDegraded.add(account.id);
+        console.warn(`STATUS poll for ${logAccount(account)} failed (${detail}); slowing it to every ${STATUS_POLL_DEGRADED_MS / 1000}s in case the provider is limiting us`);
+        this.broadcast({ type: 'status_poll_degraded', accountId: account.id, intervalMs: STATUS_POLL_DEGRADED_MS, error: detail }, account.user_id);
+      } finally {
+        state.busy = false;
+      }
+    };
+    state.pollNow = () => { if (!state.stopped) poll().finally(schedule); };
+    console.log(`STATUS poll armed for ${logAccount(account)}, every ${STATUS_POLL_MS / 1000}s`);
+    schedule();
+  }
+
+  _recoverStatusPoll(account, reason) {
+    if (!this._statusPollDegraded.delete(account.id)) return;
+    console.log(`STATUS poll for ${logAccount(account)} back to every ${STATUS_POLL_MS / 1000}s (${reason})`);
+    this.broadcast({ type: 'status_poll_recovered', accountId: account.id, intervalMs: STATUS_POLL_MS }, account.user_id);
+  }
+
+  _stopStatusPoll(accountId) {
+    const state = this._statusPolls.get(accountId);
+    if (!state) return;
+    state.stopped = true;
+    clearTimeout(state.timer);
+    this._statusPolls.delete(accountId);
+  }
+
   // Attach the three IDLE event listeners shared by both the initial connect path
   // and the in-_syncTick reconnect path. Centralised here so a fix in one place
   // automatically covers both code paths.
   _attachIdleListeners(client, account) {
     client.on('exists', ({ count, prevCount } = {}) => {
       if ((count ?? 0) <= (prevCount ?? 0)) return;
-      // Push an optimistic delta to the frontend immediately so the unread badge
-      // updates without waiting for the full IMAP fetch + DB insert cycle.
-      // Guard on typeof prevCount: during initial mailbox select ImapFlow may
-      // emit exists with prevCount=undefined, which would produce a wrong delta.
-      if (typeof count === 'number' && typeof prevCount === 'number') {
-        this.broadcast(
-          { type: 'exists_hint', accountId: account.id, delta: count - prevCount },
-          account.user_id
-        );
-      }
-      if (this.syncingAccounts.has(account.id)) {
-        // The running sync may already have read the mailbox, so this message could miss it and
-        // wait for the next interval tick, a minute away. Two messages a moment apart, or new
-        // mail while a fresh account's first syncs run, did exactly that. Sync again once it ends.
-        this._pendingNewMail.add(account.id);
-        return;
-      }
-      // Named for the IMAP response that fired it, NOT for IDLE. An untagged EXISTS arrives
-      // during IDLE *or* as an unsolicited response to any polled command, so the old
-      // "IMAP IDLE:" prefix asserted push was working on connections that were only polling —
-      // which is precisely how a total absence of IDLE stayed invisible for months.
-      console.log(`IMAP EXISTS: new mail for ${logAccount(account)} (${prevCount} → ${count})`);
-      this._syncTick(account).catch(err =>
-        console.warn(`IDLE-triggered sync error for ${logAccount(account)}:`, err.message)
-      );
+      if (this._statusPolls.get(account.id)?.statusInFlight) return;
+      this._onNewMail(account, 'EXISTS', count, prevCount);
     });
     // Flag changes (e.g. read/unread from another client) arrive as unsolicited
     // FETCH responses during IDLE. Debounce to coalesce rapid bulk changes
@@ -3531,9 +3712,7 @@ export class ImapManager {
       // purelymail on a cold start would otherwise hang forever, wedging retries while
       // connectingAccounts holds the lock), and recovers from a stalled IPv6 handshake by retrying
       // IPv4-only (#382).
-      client = await connectImapClient(account, resolved,
-        { enableIdle: providerProfile(account).usesIdle !== false, policy, idleKeepaliveMs: providerProfile(account).idleKeepaliveMs },
-        30000, 'IMAP connect');
+      client = await connectImapClient(account, resolved, persistentClientOpts(account, policy), 30000, 'IMAP connect');
       if (superseded()) {
         try { client.close(); } catch { /* already closed */ }
         console.log(`Connect of ${logAccount(account)} abandoned: disconnected meanwhile`);
@@ -3626,6 +3805,7 @@ export class ImapManager {
 
       const intervalMs = this.userSyncIntervalMs.get(account.user_id) || 60000;
       this._startSyncInterval(account, intervalMs);
+      this._startStatusPoll(account);
       // Arm any plugin-declared background sync ticks whose isActive gate accepts this account
       // (e.g. GTD's label-folder tick when gtd_enabled). A plugin with no active tick for this
       // account starts no timer at all, so ticks stay inert when nobody uses the feature.
@@ -3682,6 +3862,7 @@ export class ImapManager {
     this._syncErrorState.delete(accountId);
     this._pendingFlagSync.delete(accountId);
     this._pendingNewMail.delete(accountId);
+    this._stopStatusPoll(accountId);
     const flagTimer = this._flagDebounceTimers.get(accountId);
     if (flagTimer) { clearTimeout(flagTimer); this._flagDebounceTimers.delete(accountId); }
     const expungeTimer = this._expungeDebounceTimers.get(accountId);
@@ -4066,8 +4247,7 @@ export class ImapManager {
           })(), 20000, 'Reconnect setup');
           if (!setup) return; // account deleted/disabled mid-reconnect
           pendingClient = await connectImapClient(setup.freshAccount, setup.resolved,
-            { enableIdle: providerProfile(setup.freshAccount).usesIdle !== false, policy: setup.policy, idleKeepaliveMs: providerProfile(setup.freshAccount).idleKeepaliveMs },
-            30000, 'Reconnect');
+            persistentClientOpts(setup.freshAccount, setup.policy), 30000, 'Reconnect');
           activeClient = pendingClient;
           // Into the object this interval holds, so later ticks and the IDLE listeners below
           // share the reconnect's account data (see _refreshLiveAccount).
@@ -4081,6 +4261,7 @@ export class ImapManager {
           // (#360) — activeClient is that same pendingClient, so it's already covered here.
           this._attachIdleListeners(activeClient, syncAccount);
           this.connections.set(account.id, activeClient);
+          this._startStatusPoll(account);
           await this._onReconnectSuccess(account);
           console.log(`Reconnected ${logAccount(syncAccount)}`);
         } catch (reconnErr) {
@@ -4239,8 +4420,13 @@ export class ImapManager {
   }
 
   // New mail that arrived while a sync was running (the `exists` listener queued it): sync once more.
+  // Otherwise run an INBOX poll the sync held off.
   _syncAgainIfMailArrived(account) {
-    if (!this._pendingNewMail.delete(account.id)) return;
+    if (!this._pendingNewMail.delete(account.id)) {
+      const poll = this._statusPolls.get(account.id);
+      if (poll?.owed) poll.pollNow();
+      return;
+    }
     console.log(`IMAP EXISTS: new mail for ${logAccount(account)} arrived during a sync, syncing again`);
     setImmediate(() => {
       this._syncTick(account).catch(err =>
@@ -4494,15 +4680,16 @@ export class ImapManager {
 
   async _withCountClient(account, fn) {
     const host = (account.imap_host || '').toLowerCase();
-    // Session-limited provider (#474 round 5): run the folder-status pass over the shared
-    // body pool (one session on Yahoo) instead of a fresh login per cycle — the fresh path
-    // below was refused, re-armed its ladder, and retried at the ~16-minute cap forever
-    // (measured at 6 refusals/hr, around the clock, with the tab closed). The pooled
-    // client may have a mailbox selected, and Yahoo answers STATUS of that mailbox from the
-    // session's frozen view, so acquirePooledClient refreshes it first. The ladder is owned by acquirePooledClient's gate:
-    // a reused session proves nothing about whether LOGINS are welcome, so this path
-    // neither clears nor arms it, and gate errors propagate to the monitor's own backoff.
-    if (providerProfile(account).secondaryOverPool === true) {
+    // The folder-status pass runs over the shared body pool instead of a fresh login per
+    // cycle. On Yahoo the fresh path was refused, re-armed its ladder, and retried at the
+    // ~16-minute cap forever (#474 round 5); everywhere else it was a new login per account
+    // every minute, ~22,000 a day on nine accounts, while each account already held live
+    // sessions (#787). The pooled client may have a mailbox selected, and Yahoo answers
+    // STATUS of that mailbox from the session's frozen view, so acquirePooledClient
+    // refreshes it first. The ladder is owned by acquirePooledClient's gate: a reused
+    // session proves nothing about whether LOGINS are welcome, so this path neither clears
+    // nor arms it, and gate errors propagate to the monitor's own backoff.
+    if (providerProfile(account).freshStatusLogin !== true) {
       await this._bgConnSem.acquire(host, { timeoutMs: 30000 });
       try {
         if (this._secondaryConnectBlocked(account.id) && !hasIdlePooledClient(connectionPools, account.id)) {
@@ -4693,8 +4880,8 @@ export class ImapManager {
           // reach here, which is the case this whole change is for.
           //
           // And the transport must end WITH the pass (review of round 5): on the fresh
-          // path the caller's finally destroyed it anyway, but on the secondaryOverPool
-          // path this client is the account's ONLY pooled session, and returning normally
+          // path the caller's finally destroyed it anyway, but on the pooled path this
+          // client may be the account's ONLY pooled session, and returning normally
           // here would put it back idle with the abandoned FETCH still in flight — the
           // next acquirer (a body click, the staleness probe) queues behind a command
           // nobody is waiting on and times out. Closing it lets the pool's close handler
@@ -5284,7 +5471,10 @@ export class ImapManager {
         // pass's job by this phase's own contract, never this fetch's.
         if (maxKnownUid > 0) {
           try {
-            for await (const msg of client.fetch(`${maxKnownUid + 1}:*`, fetchQuery, { uid: true })) {
+            const range = provider.newMailBySequence
+              ? await sequenceSetAboveUid(client, maxKnownUid)
+              : `${maxKnownUid + 1}:*`;
+            if (range) for await (const msg of client.fetch(range, fetchQuery, { uid: !provider.newMailBySequence })) {
               if (msg.uid <= maxKnownUid) continue;
               await processMsg(msg);
             }
@@ -7713,7 +7903,7 @@ export class ImapManager {
 
   async moveMessageGetNewUid(account, uid, fromFolder, toFolder) {
     try {
-      return await withFreshClient(account, client => moveOneUid(client, uid, fromFolder, toFolder));
+      return await withFreshClient(account, client => moveOneUid(client, uid, fromFolder, toFolder, moveOptsFor(account)));
     } catch (err) {
       console.error(`moveMessageGetNewUid failed: uid=${uid}:`, err.message);
       throw err;
@@ -7748,10 +7938,17 @@ export class ImapManager {
 
   async emptyFolder(account, folder) {
     return withFreshClient(account, async (client) => {
+      // Outside the try, whose catch takes an error that mentions "empty" for an empty folder.
+      const trash = providerProfile(account).noExpunge ? await noExpungeTrash(client, account, folder) : null;
       const lock = await client.getMailboxLock(folder);
       try {
         if (!client.mailbox || client.mailbox.exists === 0) return;
-        await this._deleteAllInFolder(client, folder);
+        if (trash) {
+          await this._chunkedFolderOp(client, folder, { all: true },
+            (c, range) => moveUids(c, range, trash, { expunge: false }), { label: 'messageMove' });
+        } else {
+          await this._deleteAllInFolder(client, folder);
+        }
       } catch (err) {
         const msg = (err.message || '').toLowerCase();
         // Non-fatal if folder is already empty or server reports no messages
@@ -7865,7 +8062,7 @@ export class ImapManager {
 
   async moveMessage(account, uid, fromFolder, toFolder) {
     try {
-      return await withFreshClient(account, client => moveOneUid(client, uid, fromFolder, toFolder));
+      return await withFreshClient(account, client => moveOneUid(client, uid, fromFolder, toFolder, moveOptsFor(account)));
     } catch (err) {
       console.error(`moveMessage failed: uid=${uid}:`, err.message);
       throw err;
@@ -7882,6 +8079,7 @@ export class ImapManager {
   async permanentDeleteMessage(account, uid, folder, { expectMessageId, expectRow, expectUidValidity } = {}) {
     const expected = expectRow ?? (expectMessageId === undefined ? undefined : { message_id: expectMessageId });
     return withFreshClient(account, async (client) => {
+      const trash = providerProfile(account).noExpunge ? await noExpungeTrash(client, account, folder) : null;
       const lock = await client.getMailboxLock(folder);
       try {
         if (expectUidValidity != null && String(client.mailbox?.uidValidity) !== String(expectUidValidity)) return false;
@@ -7895,7 +8093,7 @@ export class ImapManager {
           if (!isRowsMessage(expected, copy)) return false;
           if (!bareMessageId(expected.message_id) && await hasOtherMatch(client, expected, uid)) return false;
         }
-        if (!(await expungeUids(client, String(uid)))) throw new Error('messageDelete returned false — server did not confirm deletion');
+        if (!(await deleteUids(client, String(uid), trash))) throw new Error('messageDelete returned false — server did not confirm deletion');
         return true;
       } finally {
         lock.release();
@@ -8018,6 +8216,7 @@ export class ImapManager {
     const mid = bareMessageId(row?.message_id);
     if (!mid) return null;
     return withFreshClient(account, async (client) => {
+      const trash = providerProfile(account).noExpunge ? await noExpungeTrash(client, account, folder) : null;
       const lock = await client.getMailboxLock(folder);
       try {
         // A header SEARCH matches substrings, so each hit is checked against the row.
@@ -8028,7 +8227,7 @@ export class ImapManager {
           if (copy.envelope && copy.uid !== Number(staleUid) && isRowsMessage(row, copy)) matches.push(copy.uid);
         }
         if (matches.length !== 1) return null;
-        if (!(await expungeUids(client, String(matches[0])))) return null;
+        if (!(await deleteUids(client, String(matches[0]), trash))) return null;
         return matches[0];
       } finally {
         lock.release();
@@ -8062,7 +8261,7 @@ export class ImapManager {
           if (destUidNextBefore != null && !client.capabilities?.has('UIDPLUS')) {
             before = await fetchCopies(client, uids.map(String).join(','));
           }
-          result = await moveUids(client, uids.map(String), toFolder);
+          result = await moveUids(client, uids.map(String), toFolder, moveOptsFor(account));
         } finally {
           lock.release();
         }
@@ -8206,6 +8405,7 @@ export class ImapManager {
     let mismatched = [];
     try {
       await withFreshClient(account, async (client) => {
+        const trash = providerProfile(account).noExpunge ? await noExpungeTrash(client, account, folder) : null;
         const lock = await client.getMailboxLock(folder);
         try {
           if (expectRows) {
@@ -8226,7 +8426,7 @@ export class ImapManager {
             }
             ({ gone, same: toDelete, other: mismatched } = sorted);
           }
-          if (toDelete.length && !(await expungeUids(client, toDelete.map(String).join(',')))) {
+          if (toDelete.length && !(await deleteUids(client, toDelete.map(String).join(','), trash))) {
             throw new Error('bulk messageDelete returned false — server did not confirm deletion');
           }
         } finally {
@@ -8236,6 +8436,7 @@ export class ImapManager {
       const refused = new Set(mismatched);
       return { succeeded: uids.filter(uid => !refused.has(uid)), failed: [], mismatched };
     } catch (err) {
+      if (err.code === TRASH_DELETE_UNSUPPORTED) throw err;
       console.warn(`bulkPermanentDelete ${folder}: batch failed (${err.message}), verifying via UID SEARCH`);
       try {
         const remaining = await withFreshClient(account, async (client) => {

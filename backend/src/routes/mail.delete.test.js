@@ -17,7 +17,7 @@ import express from 'express';
 import mailRoutes from './mail.js';
 import { query } from '../services/db.js';
 import { imapManager } from '../index.js';
-import { isRowsMessage } from '../services/imapManager.js';
+import { isRowsMessage, TRASH_DELETE_UNSUPPORTED } from '../services/imapManager.js';
 import { pluginRegistry } from '../plugins/registry.js';
 
 const ACCOUNT_ID = 'a1a1a1a1-1111-4111-8111-a1a1a1a1a1a1';
@@ -474,5 +474,29 @@ describe('DELETE /api/mail/messages/:id', () => {
     expect(server[folder].size).toBe(0);
     expect(server.Trash.get(900)).toBe('MAIL-A');
     expect(trashRow()).toMatchObject({ uid: 900 });
+  });
+
+  // The engine refuses a delete from Trash on a QQ Mail account (imapTencentDelete.test.js); the
+  // user is told to empty Trash in the web mail, and the row stays.
+  const refusal = () => Object.assign(new Error('Not deleting from Trash'), { code: TRASH_DELETE_UNSUPPORTED });
+
+  it('answers a refused delete from Trash with 409 and its code, keeping the row', async () => {
+    reset({ folder: 'Trash' });
+    imapManager.permanentDeleteMessage.mockRejectedValueOnce(refusal());
+    const res = await fetch(`${base}/api/mail/messages/${MSG_ID}`, { method: 'DELETE' });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: TRASH_DELETE_UNSUPPORTED, error: expect.stringContaining('web mail') });
+    expect(rows.has(MSG_ID)).toBe(true);
+  });
+
+  it('a bulk delete names the ids a refused Trash kept, and deletes the rest', async () => {
+    reset({ trash: { 7: 'MAIL-Y' } });
+    rows.set(OTHER_ID, { id: OTHER_ID, account_id: ACCOUNT_ID, uid: 7, folder: 'Trash', is_read: true, ...synced('MAIL-Y') });
+    imapManager.bulkPermanentDelete.mockRejectedValueOnce(refusal());
+    const res = await bulkDelete([MSG_ID, OTHER_ID]);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ deleted: [MSG_ID], trashDeleteUnsupported: [OTHER_ID] });
+    expect(rows.get(OTHER_ID)).toMatchObject({ folder: 'Trash', uid: 7 });
+    expect(server.Trash.get(7)).toBe('MAIL-Y');
   });
 });

@@ -3,6 +3,7 @@ import { query } from './db.js';
 import { rememberDroppedRows } from './movedRowCarry.js';
 import { resolveArchiveFolder, isAllMailFolder, resolveTrashFolder, resolveAllTrashPaths, getDeleteStrategy, adjustFolderCounts } from '../utils/mailUtils.js';
 import { applyLabel } from './labels.js';
+import { providerProfile } from './providers.js';
 
 // ── Apply label (D#751) ────────────────────────────────────────────────────────────────────────
 // A rule can file mail under a label by name, in any account: the name resolves, per account, to
@@ -560,6 +561,10 @@ export async function applyBlockList(messages, account, imapManager) {
         } finally {
           imapManager._unguardMoveUid(account.id, msg.folder, msg.uid);
         }
+      } else if (strategy.action === 'expunge' && providerProfile(account).noExpunge) {
+        // A noExpunge server (providers.js) empties its own Trash; nothing is flagged for it.
+        console.warn(`blockList: leaving msg ${msg.id} in ${msg.folder}: this account's server empties its own Trash`);
+        remaining.push(msg);
       } else if (strategy.action === 'expunge') {
         await imapManager.setFlag(account, msg.uid, msg.folder, '\\Deleted', true);
         await query('UPDATE messages SET is_deleted = true WHERE id = $1', [msg.id]);
@@ -803,6 +808,11 @@ async function applyAction(action, msg, account, imapManager, ruleId, resolverCa
         }
       } else if (strategy.action === 'expunge') {
         if (msg.uid == null) return false;
+        if (providerProfile(account).noExpunge) {
+          // A noExpunge server (providers.js) empties its own Trash; nothing is flagged for it.
+          console.warn(`Rule delete: leaving msg ${msg.id} in ${msg.folder}: this account's server empties its own Trash`);
+          return false;
+        }
         await imapManager.setFlag(account, msg.uid, msg.folder, '\\Deleted', true);
         await query('UPDATE messages SET is_deleted = true WHERE id = $1', [msg.id]);
         const wasUnread = !(msg.isRead ?? msg.is_read);

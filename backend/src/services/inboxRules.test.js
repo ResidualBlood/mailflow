@@ -21,7 +21,7 @@ const {
   adjustFolderCounts,
 } = await import('../utils/mailUtils.js');
 const { forwardRuleMessage } = await import('./ruleForwarder.js');
-import { applyInboxRules, newMailAlerts, newMailPushPayload, notifyRoutesOf } from './inboxRules.js';
+import { applyInboxRules, applyBlockList, newMailAlerts, newMailPushPayload, notifyRoutesOf } from './inboxRules.js';
 
 const account = { id: 'acc-1', user_id: 'user-1', folder_mappings: {} };
 
@@ -459,6 +459,36 @@ describe('applyInboxRules — archive to Gmail All Mail', () => {
     // Source folder count decrements; All Mail destination count is never touched.
     expect(adjustFolderCounts).toHaveBeenCalledWith('acc-1', 'INBOX', -1, -1);
     expect(adjustFolderCounts).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A delete of mail already in Trash flags it \\Deleted. A QQ Mail server is never sent EXPUNGE and
+// empties its own Trash (providers.js noExpunge), so nothing is flagged there.
+describe('a delete of mail already in Trash on a QQ Mail account', () => {
+  const qq = { ...account, imap_host: 'imap.qq.com' };
+  const inTrash = () => mkMsg({ folder: 'Deleted Messages' });
+  beforeEach(() => {
+    resolveTrashFolder.mockResolvedValue('Deleted Messages');
+    resolveAllTrashPaths.mockResolvedValue(new Set(['Deleted Messages']));
+    getDeleteStrategy.mockReturnValue({ action: 'expunge' });
+  });
+
+  it.each([[qq, false], [account, true]])('a delete rule flags it only off QQ (%#)', async (acct, flags) => {
+    query.mockResolvedValueOnce({ rows: [mkRule([{ type: 'delete' }])] }).mockResolvedValue({ rows: [] });
+    const result = await applyInboxRules([inTrash()], acct, mockImap);
+    if (flags) {
+      expect(mockImap.setFlag).toHaveBeenCalledWith(acct, 100, 'Deleted Messages', '\\Deleted', true);
+    } else {
+      expect(mockImap.setFlag).not.toHaveBeenCalled();
+      expect(result.remaining).toHaveLength(1);
+    }
+  });
+
+  it.each([[qq, false], [account, true]])('the block list flags it only off QQ (%#)', async (acct, flags) => {
+    query.mockResolvedValueOnce({ rows: [{ email_address: 'sender@example.com' }] }).mockResolvedValue({ rows: [] });
+    const remaining = await applyBlockList([inTrash()], acct, mockImap);
+    expect(mockImap.setFlag).toHaveBeenCalledTimes(flags ? 1 : 0);
+    expect(remaining).toHaveLength(flags ? 0 : 1);
   });
 });
 

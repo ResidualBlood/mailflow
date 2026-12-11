@@ -34,6 +34,7 @@ describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('Telegram destinations 
       ($4, false, NULL, NULL, 0, NULL)`, [users.configured, encrypt(TOKEN), users.chatOnly, users.empty]);
     await database.query(await migration('0083_telegram_destinations.sql'));
     await database.query(await migration('0084_telegram_junk_destination.sql'));
+    await database.query(await migration('0085_telegram_mark_read_after_push.sql'));
     query.mockImplementation((sql, params) => database.query(sql, params));
     withTransaction.mockImplementation(async fn => {
       const client = await database.connect();
@@ -61,7 +62,7 @@ describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('Telegram destinations 
 
   it('turns each saved Telegram setup into that user\'s default destination, unchanged', async () => {
     const [migrated] = await rows(users.configured);
-    expect(migrated).toMatchObject({ name: 'Telegram', is_default: true, enabled: true, chat_id: '-1001234567890', message_thread_id: null, receives_codes: false, receives_junk: false, failures: 2,
+    expect(migrated).toMatchObject({ name: 'Telegram', is_default: true, enabled: true, chat_id: '-1001234567890', message_thread_id: null, receives_codes: false, receives_junk: false, mark_read_after_push: false, failures: 2,
       last_error: 'Telegram returned HTTP 502', excerpt_length: 1500, split_long: true, batch_limit: 5 });
     expect(decrypt(migrated.bot_token)).toBe(TOKEN);
     expect(await rows(users.chatOnly)).toEqual([expect.objectContaining({ is_default: true, enabled: false, chat_id: '42', bot_token: null })]);
@@ -128,6 +129,17 @@ describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('Telegram destinations 
     expect((await getTelegram(users.junk)).destinations.map(d => d.receivesJunk)).toEqual([false, false]);
     await expect(database.query(`INSERT INTO telegram_destinations (user_id, name, receives_junk) VALUES ($1, 'a', true), ($1, 'b', true)`, [users.junk]))
       .rejects.toThrow(/duplicate key/);
+  });
+
+  it('leaves mail unread after a push unless the destination is set to mark it read', async () => {
+    const column = (await database.query(`SELECT data_type, is_nullable, column_default FROM information_schema.columns
+      WHERE table_schema = $1 AND table_name = 'telegram_destinations' AND column_name = 'mark_read_after_push'`, [schema])).rows;
+    expect(column).toEqual([{ data_type: 'boolean', is_nullable: 'NO', column_default: 'false' }]);
+    const main = await createDestination(users.junk, { name: 'Codes', enabled: true, token: TOKEN, chatId: '-1004' });
+    expect(main.markReadAfterPush).toBe(false);
+    expect((await updateDestination(users.junk, main.id, { markReadAfterPush: true })).markReadAfterPush).toBe(true);
+    expect((await rows(users.junk)).find(r => r.id === main.id).mark_read_after_push).toBe(true);
+    await expect(updateDestination(users.junk, main.id, { markReadAfterPush: 'yes' })).rejects.toMatchObject({ status: 400 });
   });
 
   it('never lets one user touch another user\'s destination', async () => {

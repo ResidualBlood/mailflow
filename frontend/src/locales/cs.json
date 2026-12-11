@@ -2694,6 +2694,8 @@
     "batchLimit": "Zpráv na synchronizaci",
     "limitsHelp": "Délka úryvku 0 úryvek vynechá. Když jedna synchronizace přinese víc pošty, než je limit zpráv, pošle se počet a po něm nejnovější zprávy.",
     "splitLong": "Dělit dlouhé zprávy na části",
+    "markReadAfterPush": "Po odeslání označit jako přečtené",
+    "markReadAfterPushHelp": "Jakmile Telegram přijme oznámení o zprávě, pošta se označí jako přečtená zde i na poštovním serveru. Pošta pouze započtená do souhrnu zůstane nepřečtená.",
     "threadId": "ID tématu (nepovinné)",
     "threadIdHelp": "Chcete-li posílat do tématu, zkopírujte odkaz na samotné téma (v Telegramu: pravé tlačítko nebo dlouhé podržení tématu, Kopírovat odkaz): https://t.me/c/<chat>/<téma>. Funguje i odkaz na zprávu v tématu, https://t.me/c/<chat>/<téma>/<zpráva>. Odkaz na zprávu ve skupině bez témat nebo v tématu General vypadá také jako https://t.me/c/<chat>/<zpráva>: jeho číslo je zpráva, ne téma, nepoužívejte ho. Pro hlavní chat nechte prázdné.",
     "codeDestination": "Cíl pro ověřovací kódy",

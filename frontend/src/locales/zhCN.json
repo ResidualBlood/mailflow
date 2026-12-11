@@ -2671,6 +2671,8 @@
     "batchLimit": "每次同步的消息数",
     "limitsHelp": "摘录长度填 0 表示不附摘录。一次同步的邮件超过消息数上限时，先发一条计数，再发最新的几封。",
     "splitLong": "长消息分条发送",
+    "markReadAfterPush": "推送成功后标为已读",
+    "markReadAfterPushHelp": "Telegram 收到这封信的通知后，邮件在这里和邮箱服务器上都标为已读。合并计数的邮件保持未读。",
     "threadId": "话题 ID（可选）",
     "threadIdHelp": "要发到某个话题，请复制话题本身的链接（Telegram 里右键或长按话题，选「复制链接」）：https://t.me/c/<群>/<话题>。话题里某条消息的链接 https://t.me/c/<群>/<话题>/<消息> 也可以。没开话题的群、或 General 话题里的消息链接也是 https://t.me/c/<群>/<消息> 的样子，那个数字是消息编号不是话题，不要用。留空则发到主聊天。",
     "codeDestination": "验证码目的地",

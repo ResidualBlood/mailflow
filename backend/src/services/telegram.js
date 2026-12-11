@@ -252,7 +252,7 @@ export function publicDestination(row) {
     id: row.id, name: row.name, isDefault: row.is_default, receivesCodes: row.receives_codes, receivesJunk: row.receives_junk, enabled: row.enabled,
     tokenConfigured: !!row.bot_token, chatId: row.chat_id || '',
     threadId: row.message_thread_id == null ? null : Number(row.message_thread_id),
-    excerptLength: row.excerpt_length, splitLong: row.split_long, batchLimit: row.batch_limit,
+    excerptLength: row.excerpt_length, splitLong: row.split_long, batchLimit: row.batch_limit, markReadAfterPush: row.mark_read_after_push,
     failures: row.failures ?? 0, lastError: row.last_error || null,
   };
 }
@@ -275,6 +275,7 @@ const FIELDS = {
   excerptLength: ['excerpt_length', v => Number.isInteger(v) && v >= 0 && v <= 3000, 'Excerpt length must be a whole number from 0 to 3000'],
   splitLong: ['split_long', v => typeof v === 'boolean', 'Invalid Telegram settings'],
   batchLimit: ['batch_limit', v => Number.isInteger(v) && v >= 1 && v <= 20, 'Messages per sync must be a whole number from 1 to 20'],
+  markReadAfterPush: ['mark_read_after_push', v => typeof v === 'boolean', 'Invalid Telegram settings'],
   isDefault: [null, v => typeof v === 'boolean', 'Invalid Telegram settings'],
   receivesCodes: ['receives_codes', v => typeof v === 'boolean', 'Invalid Telegram settings'],
   receivesJunk: ['receives_junk', v => typeof v === 'boolean', 'Invalid Telegram settings'],
@@ -465,6 +466,18 @@ async function sendParts({ row, token }, text, { parseMode, split = true, langua
     }
   }
   return { sent };
+}
+
+// Once Telegram accepted a message's notification (its first part, when split) at a destination
+// set to mark it read, the mail is marked read the way a click marks it. A failure is logged, not
+// retried, and never holds up the push.
+async function markReadAfterPush(row, message, sent) {
+  if (!sent.length || !row.mark_read_after_push || !message.id) return;
+  try {
+    await getMailEngine().markReadAfterPush(message.id);
+  } catch (err) {
+    console.warn(`Telegram destination ${row.id}: marking message ${message.id} read after its push failed: ${err.message}`);
+  }
 }
 
 // Refused (a 4xx other than 429, which waits in the queue) or dropped before sending: retrying cannot help.
@@ -831,13 +844,14 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
     if (error) console.warn(`Telegram notification for message ${message.id} to destination ${row.id} failed for user ${userId} after ${elapsed} ms: ${error}`);
     else console.info(`Telegram notification for message ${message.id} reached destination ${row.id} after ${elapsed} ms`);
     const recorded = cancelled ? null : recordDelivery(row.id, row.revision, error || null);
+    const marked = markReadAfterPush(row, message, sent);
     const result = { destinationId: row.id, messageId: message.id, sent, ...(error ? { error } : {}) };
     if (reportRefusal && refusedForGood({ sent, cancelled, status })) {
       await recorded;
       return { ...result, refused: true };
     }
     const ai = sent.length ? await followUp(target, item, content, fields, sent) : {};
-    await recorded;
+    await Promise.all([recorded, marked]);
     return { ...result, ...ai };
   };
 
@@ -946,6 +960,7 @@ export async function notifyTelegramJunk({ userId, accountName, source, messages
       if (error) console.warn(`Telegram junk notification for message ${message.id} to destination ${row.id} failed for user ${userId} after ${Date.now() - started} ms: ${error}`);
       else console.info(`Telegram junk notification for message ${message.id} reached destination ${row.id} after ${Date.now() - started} ms`);
       if (!cancelled) await recordDelivery(row.id, row.revision, error || null);
+      await markReadAfterPush(row, message, sent);
       const result = { destinationId: row.id, messageId: message.id, sent, ...(error ? { error } : {}) };
       return role === 'code' && refusedForGood({ sent, cancelled, status }) ? { ...result, refused: true } : result;
     };

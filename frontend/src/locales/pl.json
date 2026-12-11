@@ -2694,6 +2694,8 @@
     "batchLimit": "Wiadomości na synchronizację",
     "limitsHelp": "Długość fragmentu 0 pomija fragment. Gdy jedna synchronizacja przynosi więcej poczty niż limit wiadomości, wysyłana jest liczba, a po niej najnowsze wiadomości.",
     "splitLong": "Dziel długie wiadomości na części",
+    "markReadAfterPush": "Oznacz jako przeczytane po wysłaniu",
+    "markReadAfterPushHelp": "Gdy Telegram przyjmie powiadomienie o wiadomości, poczta zostaje oznaczona jako przeczytana tutaj i na serwerze pocztowym. Poczta tylko zliczona pozostaje nieprzeczytana.",
     "threadId": "ID wątku (opcjonalnie)",
     "threadIdHelp": "Aby wysyłać do wątku, skopiuj link do samego wątku (w Telegramie: prawy klik lub długie przytrzymanie wątku, Kopiuj link): https://t.me/c/<czat>/<wątek>. Działa też link do wiadomości w wątku, https://t.me/c/<czat>/<wątek>/<wiadomość>. Link do wiadomości w grupie bez wątków lub w wątku General też wygląda jak https://t.me/c/<czat>/<wiadomość>: jego numer to wiadomość, nie wątek, więc go nie używaj. Zostaw puste dla głównego czatu.",
     "codeDestination": "Miejsce docelowe kodów weryfikacyjnych",

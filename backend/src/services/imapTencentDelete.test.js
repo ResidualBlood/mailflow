@@ -337,3 +337,53 @@ describe('other providers are unchanged', () => {
     expect(server.folders[TRASH].uids).toEqual([]);
   });
 });
+
+// Telegram's "mark read after push" on a Tencent account: the mark-read path's STORE and nothing else.
+describe('marking a message read after its Telegram push', () => {
+  const markQueries = (stored) => query.mockImplementation(async (sql) => {
+    if (sql.startsWith('UPDATE messages')) return { rows: stored ? [stored] : [] };
+    if (sql.includes('FROM email_accounts')) return { rows: [qq] };
+    return { rows: [] };
+  });
+  beforeEach(() => { mgr.broadcast = vi.fn(); });
+
+  it('stores \\Seen on the unread message, updates the row, and expunges nothing', async () => {
+    markQueries({ id: 'm1', account_id: 'qq', uid: 8362, folder: 'INBOX' });
+    await mgr.markReadAfterPush('m1');
+    expect(sent('STORE +FLAGS')).toEqual([['STORE +FLAGS', '\\Seen', '8362']]);
+    expect(server.commands.filter(([c]) => !['SELECT', 'STORE +FLAGS', 'LOGOUT'].includes(c))).toEqual([]);
+    expectNothingExpunged();
+    const [sql, params] = query.mock.calls.find(([s]) => s.startsWith('UPDATE messages'));
+    expect(sql).toContain('is_read = true');
+    expect(sql).toContain('read_changed_at = NOW()');
+    expect(sql).toMatch(/is_read = false/);
+    expect(params).toEqual(['m1']);
+    expect(mgr.broadcast).toHaveBeenCalledWith({ type: 'message_flags', accountId: 'qq', changes: [{ id: 'm1', is_read: true }] }, 'u1');
+  });
+
+  it('marks a message in Junk the same way', async () => {
+    markQueries({ id: 'j1', account_id: 'qq', uid: 31, folder: 'Junk' });
+    await mgr.markReadAfterPush('j1');
+    expect(sent('SELECT')).toEqual([['SELECT', 'Junk']]);
+    expect(sent('STORE +FLAGS')).toEqual([['STORE +FLAGS', '\\Seen', '31']]);
+    expectNothingExpunged();
+  });
+
+  it('sends nothing for a message that is already read', async () => {
+    markQueries(null);
+    await mgr.markReadAfterPush('m1');
+    expect(server.commands).toEqual([]);
+    expect(mgr.broadcast).not.toHaveBeenCalled();
+  });
+
+  it('only logs a STORE that fails, without queuing a retry', async () => {
+    markQueries({ id: 'm1', account_id: 'qq', uid: 8362, folder: 'INBOX' });
+    mgr.setFlag = vi.fn().mockRejectedValue(new Error('NO STORE failed'));
+    const enqueue = vi.spyOn(mgr, '_enqueueFlagPush');
+    await expect(mgr.markReadAfterPush('m1')).resolves.toBeUndefined();
+    expect(mgr.setFlag).toHaveBeenCalledTimes(1);
+    expect(mgr.setFlag).toHaveBeenCalledWith(qq, 8362, 'INBOX', '\\Seen', true);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('NO STORE failed'));
+  });
+});

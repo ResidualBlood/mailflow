@@ -2671,6 +2671,8 @@
     "batchLimit": "Messages per sync",
     "limitsHelp": "An excerpt length of 0 leaves the excerpt out. When one sync brings more mail than the message limit, a count is sent followed by the latest messages.",
     "splitLong": "Split long messages into parts",
+    "markReadAfterPush": "Mark as read after pushing",
+    "markReadAfterPushHelp": "Once Telegram accepts a message's notification, the mail is marked read here and on the mail server. Mail counted in a summary message stays unread.",
     "threadId": "Topic ID (optional)",
     "threadIdHelp": "To send to a topic, copy the topic's own link (in Telegram: right-click or long-press the topic, Copy Link): https://t.me/c/<chat>/<topic>. A link to a message inside a topic, https://t.me/c/<chat>/<topic>/<message>, works too. A link to a message in a group without topics, or in its General topic, also looks like https://t.me/c/<chat>/<message>, so its number is a message, not a topic: do not use it. Leave empty for the main chat.",
     "codeDestination": "Verification code destination",

@@ -2671,6 +2671,8 @@
     "batchLimit": "Messages par synchronisation",
     "limitsHelp": "Une longueur d’extrait de 0 omet l’extrait. Quand une synchronisation apporte plus de messages que la limite, un décompte est envoyé, suivi des messages les plus récents.",
     "splitLong": "Découper les longs messages en plusieurs parties",
+    "markReadAfterPush": "Marquer comme lu après l’envoi",
+    "markReadAfterPushHelp": "Dès que Telegram accepte la notification d’un message, le courriel est marqué comme lu ici et sur le serveur de messagerie. Les courriels seulement comptés restent non lus.",
     "threadId": "ID du sujet (facultatif)",
     "threadIdHelp": "Pour envoyer dans un sujet, copiez le lien du sujet lui-même (dans Telegram : clic droit ou appui long sur le sujet, Copier le lien) : https://t.me/c/<discussion>/<sujet>. Le lien d’un message dans un sujet, https://t.me/c/<discussion>/<sujet>/<message>, convient aussi. Le lien d’un message dans un groupe sans sujets, ou dans le sujet General, a aussi la forme https://t.me/c/<discussion>/<message> : son numéro est celui d’un message, pas d’un sujet, ne l’utilisez pas. Laissez vide pour la discussion principale.",
     "codeDestination": "Destination des codes de vérification",

@@ -7877,6 +7877,32 @@ export class ImapManager {
     }
   }
 
+  // A Telegram destination's "mark read after push": the mark-read route's steps (the row with
+  // its local-wins stamp, the folder's unread count, the user's other sessions, STORE +FLAGS
+  // \Seen) for one message, and only while it is still unread, so two destinations announcing it
+  // store once. A failed STORE is logged and not queued for retry: the next flag sync shows the
+  // message unread again, as the server has it.
+  async markReadAfterPush(messageId) {
+    const { rows: [msg] } = await query(
+      'UPDATE messages SET is_read = true, read_changed_at = NOW() WHERE id = $1 AND is_read = false RETURNING id, account_id, uid, folder',
+      [messageId]
+    );
+    if (!msg) return;
+    const account = (await query('SELECT * FROM email_accounts WHERE id = $1', [msg.account_id])).rows[0];
+    adjustFolderCounts(msg.account_id, msg.folder, 0, -1);
+    if (account) this.broadcast({ type: 'message_flags', accountId: msg.account_id, changes: [{ id: msg.id, is_read: true }] }, account.user_id);
+    if (!account || msg.uid == null) {
+      console.warn(`markReadAfterPush: message ${msg.id} marked read here only: ${account ? 'its uid is unknown' : 'its account is gone'}`);
+      return;
+    }
+    try {
+      await this.setFlag(account, msg.uid, msg.folder, '\\Seen', true);
+      this._resolveFlagPush(msg.account_id, msg.id, '\\Seen');
+    } catch (err) {
+      console.warn(`markReadAfterPush: STORE \\Seen for message ${msg.id} failed, not retried: ${extractImapError(err)}`);
+    }
+  }
+
   async _setFlagInner(account, uid, folder, flag, value) {
     console.log(`setFlag: uid=${uid} folder=${folder} flag=${flag} value=${value}`);
 

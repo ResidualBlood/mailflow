@@ -2671,6 +2671,8 @@
     "batchLimit": "Mensagens por sincronização",
     "limitsHelp": "Um tamanho de trecho 0 omite o trecho. Quando uma sincronização traz mais e-mails que o limite de mensagens, é enviada uma contagem seguida das mensagens mais recentes.",
     "splitLong": "Dividir mensagens longas em partes",
+    "markReadAfterPush": "Marcar como lido após o envio",
+    "markReadAfterPushHelp": "Assim que o Telegram aceita a notificação de uma mensagem, o e-mail é marcado como lido aqui e no servidor de e-mail. E-mails apenas contados continuam não lidos.",
     "threadId": "ID do tópico (opcional)",
     "threadIdHelp": "Para enviar a um tópico, copie o link do próprio tópico (no Telegram: clique com o botão direito ou toque longo no tópico, Copiar link): https://t.me/c/<chat>/<tópico>. O link de uma mensagem dentro de um tópico, https://t.me/c/<chat>/<tópico>/<mensagem>, também serve. O link de uma mensagem em um grupo sem tópicos, ou no tópico General, também tem a forma https://t.me/c/<chat>/<mensagem>: o número é de uma mensagem, não de um tópico, então não o use. Deixe vazio para o chat principal.",
     "codeDestination": "Destino dos códigos de verificação",

@@ -2671,6 +2671,8 @@
     "batchLimit": "Mensajes por sincronización",
     "limitsHelp": "Una longitud de extracto de 0 omite el extracto. Cuando una sincronización trae más correo que el límite de mensajes, se envía un recuento seguido de los mensajes más recientes.",
     "splitLong": "Dividir los mensajes largos en partes",
+    "markReadAfterPush": "Marcar como leído tras enviarlo",
+    "markReadAfterPushHelp": "En cuanto Telegram acepta la notificación de un mensaje, el correo se marca como leído aquí y en el servidor de correo. El correo que solo se cuenta sigue sin leer.",
     "threadId": "ID del tema (opcional)",
     "threadIdHelp": "Para enviar a un tema, copia el enlace del propio tema (en Telegram: clic derecho o pulsación larga sobre el tema, Copiar enlace): https://t.me/c/<chat>/<tema>. También sirve el enlace de un mensaje dentro de un tema, https://t.me/c/<chat>/<tema>/<mensaje>. El enlace de un mensaje en un grupo sin temas, o en el tema General, también tiene la forma https://t.me/c/<chat>/<mensaje>: su número es un mensaje, no un tema, así que no lo uses. Déjalo vacío para el chat principal.",
     "codeDestination": "Destino de códigos de verificación",

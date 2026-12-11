@@ -30,7 +30,7 @@ const sentTexts = () => fetchMock.mock.calls.map(([, init]) => JSON.parse(init.b
 const sentTo = token => fetchMock.mock.calls.filter(([url]) => url === `https://api.telegram.org/bot${token}/sendMessage`).map(([, init]) => JSON.parse(init.body));
 const destination = (fields = {}) => ({
   id: DEFAULT_ID, user_id: 'u1', name: 'Telegram', is_default: true, receives_codes: false, receives_junk: false, enabled: true, bot_token: `encrypted:${TOKEN}`, chat_id: '42', message_thread_id: null,
-  excerpt_length: 1500, split_long: true, batch_limit: 5, revision: 'rev-1', failures: 0, last_error: null, ...fields,
+  excerpt_length: 1500, split_long: true, batch_limit: 5, mark_read_after_push: false, revision: 'rev-1', failures: 0, last_error: null, ...fields,
 });
 
 let logs;
@@ -1205,7 +1205,7 @@ describe('destination settings', () => {
     const settings = await getTelegram('u1');
     expect(settings).toEqual({ destinations: [{
       id: DEFAULT_ID, name: 'Telegram', isDefault: true, receivesCodes: false, receivesJunk: false, enabled: true, tokenConfigured: true, chatId: '42', threadId: null,
-      excerptLength: 1500, splitLong: true, batchLimit: 5, failures: 0, lastError: null,
+      excerptLength: 1500, splitLong: true, batchLimit: 5, markReadAfterPush: false, failures: 0, lastError: null,
     }] });
     expect(JSON.stringify(settings)).not.toContain(TOKEN.split(':')[1]);
   });
@@ -1339,5 +1339,122 @@ describe('deleting a destination', () => {
     const rulesQuery = client.query.mock.calls.find(([sql]) => sql.includes('FROM inbox_rules'));
     expect(rulesQuery[1]).toEqual(['u1', VIP_ID]);
     expect(client.query.mock.calls.some(([sql]) => sql.startsWith('DELETE'))).toBe(false);
+  });
+});
+
+describe('mark read after push', () => {
+  const GROUP = '-1001234567890';
+  const CODES = '00000000-0000-4000-8000-0000000000c1';
+  const JUNK = '00000000-0000-4000-8000-0000000000d1';
+  const codes = (fields = {}) => destination({ id: CODES, name: 'Codes', is_default: false, receives_codes: true, chat_id: GROUP, message_thread_id: '9', revision: 'rev-codes', ...fields });
+  const junk = (fields = {}) => destination({ id: JUNK, name: 'Junk', is_default: false, receives_junk: true, chat_id: '-100555', revision: 'rev-junk', ...fields });
+  const plain = i => ({ ...mail, id: `p${i}`, subject: `Plain ${i}`, snippet: 'Lunch on Friday?' });
+  const spam = { id: 'j1', accountId: 'acct-1', folder: 'Junk', uid: 51, messageId: '<offer-1@spam.example>', fromName: 'Deals', fromEmail: 'deals@spam.example', subject: 'You won', snippet: 'Claim your prize now.' };
+  const marked = () => engine.markReadAfterPush.mock.calls.map(([id]) => id);
+  beforeEach(() => {
+    engine.markReadAfterPush = vi.fn().mockResolvedValue(undefined);
+    getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
+  });
+
+  it('marks the mail read once Telegram accepted the notification, when the destination says so', async () => {
+    dests = [destination({ mark_read_after_push: true })];
+    await send([plain(1)]);
+    expect(marked()).toEqual(['p1']);
+  });
+  it('leaves the mail unread when the destination does not say so', async () => {
+    dests = [destination({ mark_read_after_push: false })];
+    await send([plain(1)]);
+    expect(messagesSent()).toHaveLength(1);
+    expect(marked()).toEqual([]);
+  });
+  it('leaves the mail unread when Telegram refused the notification', async () => {
+    dests = [destination({ mark_read_after_push: true })];
+    fetchMock.mockResolvedValue(fail(400));
+    await send([plain(1)]);
+    expect(marked()).toEqual([]);
+  });
+  it('marks it read when only the first of several parts went out', async () => {
+    vi.useFakeTimers();
+    dests = [destination({ mark_read_after_push: true, excerpt_length: 3000 })];
+    fetchMock.mockResolvedValueOnce(ok(1)).mockResolvedValue(fail(400));
+    const result = send([{ ...plain(1), snippet: '&'.repeat(3000) }]);
+    await vi.runAllTimersAsync();
+    const [delivery] = (await result).deliveries;
+    expect(delivery.sent).toHaveLength(1);
+    expect(delivery.error).toBeTruthy();
+    expect(marked()).toEqual(['p1']);
+  });
+  it('does not wait for the AI summary, and an edit is not what marks it', async () => {
+    getUserAiAccess.mockResolvedValue({ status: { enabled: true, features: {} }, allowed: true });
+    dests = [destination({ mark_read_after_push: true })];
+    const ai = pending();
+    completeText.mockReturnValue(ai.promise);
+    const result = send([plain(1)]);
+    await vi.waitFor(() => expect(marked()).toEqual(['p1']));
+    expect(edits()).toHaveLength(0);
+    ai.release('Lunch.');
+    await result;
+    expect(edits()).toHaveLength(1);
+    expect(marked()).toEqual(['p1']);
+  });
+  it('marks none of the mail counted in one message', async () => {
+    dests = [destination({ mark_read_after_push: true, batch_limit: 1 })];
+    await send([plain(1), plain(2), plain(3)]);
+    expect(messagesSent().map(b => b.text)).toContain('📥 Work &lt;me@work.example&gt; · 3 new messages');
+    expect(marked()).toEqual(['p3']);
+  });
+  it('logs a failed mark and still delivers', async () => {
+    dests = [destination({ mark_read_after_push: true })];
+    engine.markReadAfterPush.mockRejectedValue(new Error('db down'));
+    const { deliveries } = await send([plain(1)]);
+    expect(deliveries).toEqual([expect.objectContaining({ messageId: 'p1', sent: [{ message_id: 1 }] })]);
+    expect(engine.markReadAfterPush).toHaveBeenCalledTimes(1);
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('db down'));
+  });
+
+  it('follows the code destination for mail that went only to the code topic', async () => {
+    dests = [destination({ chat_id: GROUP, mark_read_after_push: false }), codes({ mark_read_after_push: true })];
+    await send([mail]);
+    expect(messagesSent()).toEqual([expect.objectContaining({ message_thread_id: 9 })]);
+    expect(marked()).toEqual(['m1']);
+  });
+  it('leaves code mail unread when the code destination does not say so, whatever the default says', async () => {
+    dests = [destination({ chat_id: GROUP, mark_read_after_push: true }), codes({ mark_read_after_push: false })];
+    await send([mail]);
+    expect(messagesSent()).toEqual([expect.objectContaining({ message_thread_id: 9 })]);
+    expect(marked()).toEqual([]);
+  });
+  it('follows the destination code mail fell back to when the code topic refused it', async () => {
+    const refuseTopic = async (url, init) => (JSON.parse(init.body).message_thread_id === 9 ? fail(400, { description: 'Bad Request: message thread not found' }) : ok());
+    fetchMock.mockImplementation(refuseTopic);
+    dests = [destination({ chat_id: GROUP, mark_read_after_push: true }), codes({ mark_read_after_push: false })];
+    await send([mail]);
+    expect(messagesSent().filter(b => b.message_thread_id === undefined)).toHaveLength(1);
+    expect(marked()).toEqual(['m1']);
+
+    clearTelegramQueues();
+    engine.markReadAfterPush.mockClear();
+    fetchMock.mockClear();
+    dests = [destination({ chat_id: GROUP, mark_read_after_push: false }), codes({ mark_read_after_push: true })];
+    await send([mail]);
+    expect(messagesSent().filter(b => b.message_thread_id === undefined)).toHaveLength(1);
+    expect(marked()).toEqual([]);
+  });
+
+  it('follows the junk destination for mail from Junk, and may mark it read there', async () => {
+    dests = [destination({ mark_read_after_push: false }), junk({ mark_read_after_push: true })];
+    await notifyTelegramJunk({ userId: 'u1', accountName: 'Gmail', source: 'folder', messages: [spam] });
+    expect(marked()).toEqual(['j1']);
+  });
+  it('leaves mail from Junk unread when the junk destination does not say so', async () => {
+    dests = [destination({ mark_read_after_push: true }), junk({ mark_read_after_push: false })];
+    await notifyTelegramJunk({ userId: 'u1', accountName: 'Gmail', source: 'verdict', messages: [{ ...spam, folder: 'INBOX' }] });
+    expect(marked()).toEqual([]);
+  });
+  it('marks none of the junk mail counted in one message', async () => {
+    dests = [destination(), junk({ mark_read_after_push: true, batch_limit: 1 })];
+    const many = [1, 2, 3].map(i => ({ ...spam, id: `j${i}`, uid: 50 + i, messageId: `<offer-${i}@spam.example>` }));
+    await notifyTelegramJunk({ userId: 'u1', accountName: 'Gmail', source: 'folder', messages: many });
+    expect(marked()).toEqual(['j3']);
   });
 });

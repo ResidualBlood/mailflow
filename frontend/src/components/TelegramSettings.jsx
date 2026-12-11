@@ -45,8 +45,8 @@ export function parseTopicLink(text) {
   return { chatId: `-100${match[1]}`, threadId: Number(match[2]) };
 }
 
-const NEW_DESTINATION = { id: null, name: '', isDefault: false, enabled: true, tokenConfigured: false, chatId: '', threadId: null, excerptLength: 1500, splitLong: true, batchLimit: 5, failures: 0, lastError: null };
-const formOf = d => ({ name: d.name, enabled: d.enabled, token: '', chatId: d.chatId, threadId: d.threadId == null ? '' : String(d.threadId), excerptLength: String(d.excerptLength), splitLong: d.splitLong, batchLimit: String(d.batchLimit) });
+const NEW_DESTINATION = { id: null, name: '', isDefault: false, enabled: true, tokenConfigured: false, chatId: '', threadId: null, excerptLength: 1500, splitLong: true, batchLimit: 5, markReadAfterPush: false, failures: 0, lastError: null };
+const formOf = d => ({ name: d.name, enabled: d.enabled, token: '', chatId: d.chatId, threadId: d.threadId == null ? '' : String(d.threadId), excerptLength: String(d.excerptLength), splitLong: d.splitLong, batchLimit: String(d.batchLimit), markReadAfterPush: !!d.markReadAfterPush });
 
 function DestinationEditor({ destination, bots = [], onSaved, onRemoved, onCancel }) {
   const { t } = useTranslation();
@@ -84,6 +84,7 @@ function DestinationEditor({ destination, bots = [], onSaved, onRemoved, onCance
     if (threadId !== (destination.threadId ?? null)) out.threadId = threadId;
     if (creating || Number(form.excerptLength) !== destination.excerptLength) out.excerptLength = Number(form.excerptLength);
     if (creating || form.splitLong !== destination.splitLong) out.splitLong = form.splitLong;
+    if (creating || form.markReadAfterPush !== !!destination.markReadAfterPush) out.markReadAfterPush = form.markReadAfterPush;
     if (creating || Number(form.batchLimit) !== destination.batchLimit) out.batchLimit = Number(form.batchLimit);
     return out;
   };
@@ -129,6 +130,7 @@ function DestinationEditor({ destination, bots = [], onSaved, onRemoved, onCance
       </div>
       <p style={{ ...helpStyle, margin: '-6px 0 14px' }}>{t('telegram.limitsHelp')}</p>
       <Check label={t('telegram.splitLong')} checked={form.splitLong} onChange={v => set('splitLong', v)} />
+      <Check label={t('telegram.markReadAfterPush')} desc={t('telegram.markReadAfterPushHelp')} checked={form.markReadAfterPush} onChange={v => set('markReadAfterPush', v)} />
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <ActionButton primary disabled={busy || !dirty || !form.name.trim() || missing} onClick={save}>{busy ? t('common.saving') : t('common.save')}</ActionButton>
         {creating && <ActionButton disabled={busy} onClick={onCancel}>{t('common.cancel')}</ActionButton>}

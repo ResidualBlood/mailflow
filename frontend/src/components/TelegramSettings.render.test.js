@@ -56,7 +56,7 @@ let root, destinations, calls, failTest;
 const TOKEN = `1:${'test-token-'.repeat(3)}`;
 const ID = '00000000-0000-4000-8000-000000000001';
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
-const stored = (fields = {}) => ({ id: ID, name: 'Telegram', isDefault: true, enabled: true, tokenConfigured: true, chatId: '42', threadId: null, excerptLength: 1500, splitLong: true, batchLimit: 5, failures: 0, lastError: null, ...fields });
+const stored = (fields = {}) => ({ id: ID, name: 'Telegram', isDefault: true, enabled: true, tokenConfigured: true, chatId: '42', threadId: null, excerptLength: 1500, splitLong: true, batchLimit: 5, markReadAfterPush: false, failures: 0, lastError: null, ...fields });
 globalThis.fetch = async (url, init) => {
   const body = init.body && JSON.parse(init.body);
   calls.push({ url, method: init.method, body, headers: init.headers });
@@ -115,7 +115,7 @@ describe('Telegram destinations', () => {
     await setValue(input(form, 'telegram.batchLimit'), '3');
     await click(button('common.save', form));
     const write = calls.find(c => c.method === 'POST');
-    assert.deepEqual(write.body, { name: 'Main', enabled: true, token: TOKEN, chatId: '424242', excerptLength: 1500, splitLong: true, batchLimit: 3 });
+    assert.deepEqual(write.body, { name: 'Main', enabled: true, token: TOKEN, chatId: '424242', excerptLength: 1500, splitLong: true, markReadAfterPush: false, batchLimit: 3 });
     assert.equal(write.headers['X-Requested-With'], 'MailFlow');
     assert.match(host.textContent, /telegram.saved/);
     assert.equal(card('new'), null);
@@ -232,6 +232,22 @@ describe('Telegram destinations', () => {
     await flush();
     assert.deepEqual(calls.filter(c => c.method === 'PUT').at(-1).body, { receivesCodes: false });
     assert.ok(calls.filter(c => c.method === 'PUT').at(-1).url.endsWith('/destinations/codes'));
+  });
+
+  test('turns marking mail read after its push on and off for one destination', async () => {
+    destinations = [stored(), stored({ id: 'codes', name: 'Codes', isDefault: false, markReadAfterPush: true })];
+    await mount();
+    const toggle = form => form.querySelector('button[role=switch][aria-label="telegram.markReadAfterPush"]');
+    assert.equal(toggle(card(ID)).getAttribute('aria-checked'), 'false');
+    assert.equal(toggle(card('codes')).getAttribute('aria-checked'), 'true');
+    assert.match(card(ID).textContent, /telegram.markReadAfterPushHelp/);
+    await click(toggle(card(ID)));
+    await click(button('common.save', card(ID)));
+    await click(toggle(card('codes')));
+    await click(button('common.save', card('codes')));
+    assert.deepEqual(calls.filter(c => c.method === 'PUT').map(c => [c.url.split('/').pop(), c.body]),
+      [[ID, { markReadAfterPush: true }], ['codes', { markReadAfterPush: false }]]);
+    assert.equal(toggle(card(ID)).getAttribute('aria-checked'), 'true');
   });
 
   test('chooses a junk destination and clears it again', async () => {

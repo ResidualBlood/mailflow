@@ -10,7 +10,8 @@ import { requireAuth } from '../middleware/auth.js';
 import { imapManager } from '../index.js';
 import { extractImapError } from '../services/imapError.js';
 import { isConnectionRefusal, TRASH_DELETE_UNSUPPORTED } from '../services/imapManager.js';
-import { CARRIED_COLUMNS, rememberDroppedRows } from '../services/movedRowCarry.js';
+import { rememberDroppedRows } from '../services/movedRowCarry.js';
+import { relocateRows } from '../services/relocateRows.js';
 import { stripEmailHead, blockRemoteImages, rewriteEbayImageserUrls, rewriteAnchorHrefs, splitDarkScheme, proxyRemoteImages, remoteImageRefs } from '../services/emailSanitizer.js';
 import { imageProxyPath, proxyWidth, fetchProxiedImage, createUserLimiter } from '../services/imageProxy.js';
 import { imageCache, imageCacheKey } from '../services/imageCache.js';
@@ -68,74 +69,9 @@ async function runInBatches(items, concurrency, fn) {
   return results;
 }
 
-// Columns copied verbatim when a message row is relocated to a new folder/UID via the
-// DELETE + reinsert CTE used by the bulk trash / move / archive paths on UIDPLUS servers.
-// The destination uid comes from the UIDPLUS map (u.new_uid) and the destination folder is
-// always bound as $4; everything else is carried over from the deleted row (d.*).
-//
-// Excluded on purpose:
-//   - id, synced_at        -> use their column defaults (a fresh UUID and timestamp), which
-//                             preserves the historical "row gets a new id on move" behavior.
-//   - normalized_subject,
-//     search_vector,
-//     thread_key           -> GENERATED ALWAYS columns; Postgres computes them, and inserting
-//                             an explicit value (even NULL) errors.
-//   - is_deleted,
-//     snippet_attempted_at -> never carried; left at their defaults. The reasons are with the
-//                             exclusion list in mail.relocate.test.js.
-//
-// IMPORTANT: when a migration adds a data column to `messages`, add it to RELOCATE_COPY_COLS
-// or a relocate will silently reset it to its default. This list has gone stale twice, dropping
-// delivery_addresses (0037), plugin_annotations (0044) and sender_name/sender_email (0050), and
-// then forwarded_from_name/forwarded_from_email/forwarded_via (0059). mail.relocate.test.js now
-// reads every migration and fails on any messages column that is neither here nor excluded.
-const RELOCATE_COPY_COLS = [
-  'message_id', 'provider_msgid', 'subject', 'from_name', 'from_email', 'to_addresses', 'cc_addresses',
-  'reply_to', 'in_reply_to', 'date', 'snippet', 'is_read', 'is_starred', 'has_attachments',
-  'flags', 'body_html', 'body_text', 'attachments', 'thread_references', 'thread_id', 'is_bulk',
-  'read_changed_at', 'star_changed_at', 'spam_score_sa', 'spam_score_ml', 'spam_verdict',
-  'spam_analyzed_at', 'spam_details', 'spam_user_override', 'category', 'list_unsubscribe',
-  'list_unsubscribe_post', 'unsubscribed_at', 'delivery_addresses', 'plugin_annotations',
-  'sender_name', 'sender_email', 'forwarded_from_name', 'forwarded_from_email', 'forwarded_via',
-  'bcc_addresses',
-];
-// INSERT target list and the matching SELECT projection. account_id + the carried columns come
-// from the deleted row; uid is the UIDPLUS-mapped new uid; folder is the destination ($4).
-export const RELOCATE_INSERT_COLS = ['account_id', 'uid', 'folder', ...RELOCATE_COPY_COLS].join(', ');
-export const RELOCATE_SELECT_COLS = ['d.account_id', 'u.new_uid', '$4', ...RELOCATE_COPY_COLS.map(c => `d.${c}`)].join(', ');
-
-// On a uid a sync already filed, the synced row is kept with what it read from the server, and
-// takes from the moved row what only MailFlow knew (a "Not spam" decision, the category, an
-// unsubscribe), which the sync had no carry to restore from. A column the moved row never had
-// keeps the synced row's value.
-const RELOCATE_CONFLICT_SET = CARRIED_COLUMNS.map(c => `${c} = COALESCE(EXCLUDED.${c}, messages.${c})`).join(', ');
-
-// Move rows to `folder` in one statement: each row whose new uid the server named is re-inserted
-// there with every carried column; if a sync already inserted that uid, its row is kept (above). A row
-// without a new uid is dropped for the folder's sync to file again (#665), and kept in
-// movedRowCarry for that sync to give back what only MailFlow knew about it.
-export async function relocateRows(ids, newUids, folder) {
-  const withUid = ids.filter(id => newUids.has(id));
-  const result = await query(`
-    WITH deleted AS (
-      DELETE FROM messages WHERE id = ANY($1::uuid[]) RETURNING *
-    ),
-    uid_map(src_id, new_uid) AS (
-      SELECT * FROM unnest($2::uuid[], $3::bigint[])
-    ),
-    relocated AS (
-      INSERT INTO messages (${RELOCATE_INSERT_COLS})
-      SELECT ${RELOCATE_SELECT_COLS}
-      FROM deleted d
-      JOIN uid_map u ON d.id = u.src_id
-      ON CONFLICT (account_id, uid, folder) DO UPDATE SET ${RELOCATE_CONFLICT_SET}
-    )
-    SELECT d.* FROM deleted d WHERE NOT (d.id = ANY($2::uuid[]))
-  `, [ids, withUid, withUid.map(id => newUids.get(id)), folder]);
-  rememberDroppedRows(folder, result?.rows);
-  return result?.rows || [];
-}
-
+// relocateRows and its column lists live in services/relocateRows.js, shared with the
+// Telegram auto-archive; re-exported here for the routes and their tests.
+export { RELOCATE_INSERT_COLS, RELOCATE_SELECT_COLS, relocateRows } from '../services/relocateRows.js';
 
 // Returns true if a snippet contains content that should never appear in plain-text
 // preview, indicating it was generated from unclean HTML and needs regeneration:

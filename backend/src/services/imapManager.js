@@ -2914,13 +2914,16 @@ export async function expungeUids(client, range) {
 
 // `expunge: false` is for a noExpunge server (providers.js): without MOVE the source is only
 // flagged \Deleted after the copy, and left for the server to clean.
-async function moveUids(client, range, toFolder, { expunge = true } = {}) {
-  // imapflow's own test for MOVE (hasCapability in lib/tools.js), where IMAP4rev2 includes
-  // it. This must never say yes where imapflow says no, or its unchecked fallback runs.
+// imapflow's own test for MOVE (hasCapability in lib/tools.js), where IMAP4rev2 includes
+// it. This must never say yes where imapflow says no, or its unchecked fallback runs.
+function serverHasMove(client) {
   const caps = client.capabilities;
-  const hasMove = caps?.has('MOVE') || client.enabled?.has('IMAP4REV2')
-    || (caps?.has('IMAP4rev2') && !caps?.has('IMAP4rev1'));
-  if (hasMove) return client.messageMove(range, toFolder, { uid: true });
+  return !!(caps?.has('MOVE') || client.enabled?.has('IMAP4REV2')
+    || (caps?.has('IMAP4rev2') && !caps?.has('IMAP4rev1')));
+}
+
+async function moveUids(client, range, toFolder, { expunge = true } = {}) {
+  if (serverHasMove(client)) return client.messageMove(range, toFolder, { uid: true });
 
   const copied = await client.messageCopy(range, toFolder, { uid: true });
   if (!copied) return false;
@@ -8229,6 +8232,43 @@ export class ImapManager {
       const left = (this._markingAllRead.get(marking) || 1) - 1;
       if (left > 0) this._markingAllRead.set(marking, left); else this._markingAllRead.delete(marking);
     }
+  }
+
+  // Whether the server has MOVE (RFC 6851). A failed check answers no.
+  async supportsMove(account) {
+    try {
+      return await withFreshClient(account, async client => serverHasMove(client));
+    } catch (err) {
+      console.warn(`MOVE check failed for account ${account.id}: ${err.message}`);
+      return false;
+    }
+  }
+
+  // The Telegram auto-archive's move (telegramAutoArchive.js), which no one watches. Under the
+  // source folder's lock, before anything is sent: the folder must still be in the UIDVALIDITY
+  // generation the row was read in (an unknown one on either side counts as changed), the server
+  // must have MOVE, and the uid must still be in the folder. Resolves { newUid } only when the
+  // server named the moved message's new uid; otherwise { reason }, and the row is the sync's to
+  // put right: 'uidValidity', 'noMove' and 'gone' sent no move, 'unconfirmed' did.
+  async moveMessageChecked(account, uid, fromFolder, toFolder, { expectUidValidity }) {
+    return withFreshClient(account, async client => {
+      const lock = await client.getMailboxLock(fromFolder);
+      try {
+        if (expectUidValidity == null || client.mailbox?.uidValidity == null || !uidValidityMatches(client, expectUidValidity)) {
+          return { reason: 'uidValidity' };
+        }
+        if (!serverHasMove(client)) return { reason: 'noMove' };
+        const present = await client.search({ uid: String(uid) }, { uid: true });
+        if (!Array.isArray(present)) throw new Error(`UID SEARCH ${uid} in ${fromFolder} failed`);
+        if (!present.some(u => Number(u) === Number(uid))) return { reason: 'gone' };
+        const result = await moveUids(client, String(uid), toFolder, moveOptsFor(account));
+        if (result === false) throw new Error('messageMove returned false: the server did not confirm the move');
+        const newUid = result?.uidMap?.get(Number(uid));
+        return newUid ? { newUid } : { reason: 'unconfirmed' };
+      } finally {
+        lock.release();
+      }
+    });
   }
 
   async moveMessage(account, uid, fromFolder, toFolder) {

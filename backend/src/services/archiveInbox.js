@@ -1,6 +1,7 @@
 import { notifyMessageRowsDeleted } from './messageRowsDeleted.js';
 import { query } from './db.js';
 import { rememberDroppedRows } from './movedRowCarry.js';
+import { relocateRow } from './relocateRows.js';
 import { resolveArchiveFolder, isAllMailFolder, adjustFolderCounts } from '../utils/mailUtils.js';
 
 // Archive a single INBOX copy of a message: the one guarded per-copy archive move, shared
@@ -76,5 +77,40 @@ export async function archiveInboxCopy(imapManager, account, inboxCopy, fromFold
     return { archived: applied, noArchiveFolder: false, uidKnown };
   } finally {
     imapManager._unguardMoveUid(accountId, fromFolder, inboxCopy.uid);
+  }
+}
+
+// The Telegram auto-archive's archive of one INBOX row (telegramAutoArchive.js), which runs with
+// no one watching and so takes nothing on trust. `copy` is the row's id, uid and the UIDVALIDITY
+// its folder had when the row was chosen; `archiveFolder` and `allMail` the account's archive,
+// already resolved. The move is moveMessageChecked: nothing is sent for a changed UIDVALIDITY, a
+// server without MOVE or a uid no longer in INBOX. Only a move whose new uid the server named
+// counts; any other outcome leaves the row and the counts as they are, for the sync to put right.
+// The row is written back only where it still is (account, INBOX, id and uid): relocateRow, the
+// bulk routes' re-insert and conflict merge, with a fresh synced_at, or for Gmail's All Mail a
+// DELETE.
+export async function archiveCheckedInboxCopy(imapManager, account, copy, { archiveFolder, allMail }) {
+  const accountId = account.id;
+  imapManager._guardMoveUid(accountId, 'INBOX', copy.uid);
+  try {
+    const moved = await imapManager.moveMessageChecked(account, copy.uid, 'INBOX', archiveFolder, { expectUidValidity: copy.uid_validity });
+    if (moved.newUid == null) return { archived: false, reason: moved.reason };
+    let row;
+    if (allMail) {
+      const write = await query(
+        `DELETE FROM messages WHERE id = $1 AND account_id = $2 AND folder = 'INBOX' AND uid = $3
+         RETURNING is_read, account_id, folder, thread_key`, [copy.id, accountId, copy.uid]);
+      row = write.rows[0] ?? null;
+      if (row) notifyMessageRowsDeleted(account, write.rows, 'INBOX');
+    } else {
+      row = await relocateRow(copy.id, moved.newUid, archiveFolder, { accountId, folder: 'INBOX', uid: copy.uid });
+    }
+    if (!row) return { archived: false, reason: 'rowChanged' };
+    const unread = row.is_read === false ? 1 : 0;
+    await adjustFolderCounts(accountId, 'INBOX', -1, unread ? -1 : 0);
+    if (!allMail) await adjustFolderCounts(accountId, archiveFolder, 1, unread);
+    return { archived: true };
+  } finally {
+    imapManager._unguardMoveUid(accountId, 'INBOX', copy.uid);
   }
 }

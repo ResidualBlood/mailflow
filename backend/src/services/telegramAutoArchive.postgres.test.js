@@ -1,5 +1,5 @@
 // Auto-archive by Telegram destination (migration 0087) on PostgreSQL: which mail the daily run
-// takes out of INBOX, and how a push is recorded in telegram_pushes.
+// takes out of INBOX, how it writes the move back, and how a push is recorded in telegram_pushes.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomBytes } from 'crypto';
 import pg from 'pg';
@@ -26,7 +26,7 @@ vi.mock('./db.js', () => ({
 }));
 
 import { runMigrations } from './migrations.js';
-import { runTelegramAutoArchive } from './telegramAutoArchive.js';
+import { LAST_RUN_KEY, runTelegramAutoArchive, runTelegramAutoArchiveDaily } from './telegramAutoArchive.js';
 import { notifyTelegram } from './telegram.js';
 
 const ADMIN_URL = process.env.MAILFLOW_TEST_DATABASE_URL;
@@ -37,17 +37,22 @@ describe.skipIf(!ADMIN_URL)('Telegram auto-archive on PostgreSQL', () => {
   let admin, user, accounts, dests, warn;
   let nextUid = 100;
 
-  const engine = () => {
+  // The mail engine as the run sees it. moveMessageChecked stands for the checked IMAP move, whose
+  // own checks imapTencentDelete.test.js covers against a fake server; here it names a new uid.
+  const engine = ({ noMove = [], move } = {}) => {
     const mgr = {
       moves: [],
       _guardMoveUid: vi.fn(),
       _unguardMoveUid: vi.fn(),
       syncFolderOnDemand: vi.fn(async () => {}),
-      moveMessage: vi.fn(async (account, uid, from, to) => {
-        mgr.moves.push([account.email_address, Number(uid), from, to]);
-        return 900 + Number(uid);
+      supportsMove: vi.fn(async account => !noMove.includes(account.email_address)),
+      moveMessageChecked: vi.fn(async (account, uid, from, to, { expectUidValidity }) => {
+        mgr.moves.push([account.email_address, Number(uid), from, to, String(expectUidValidity)]);
+        return move ? move(account, Number(uid)) : { newUid: 900 + Number(uid) };
       }),
     };
+    // The unchecked move the first version used, so its runs meet the same server.
+    mgr.moveMessage = vi.fn(async (account, uid, from, to) => (await mgr.moveMessageChecked(account, uid, from, to, {})).newUid ?? null);
     return mgr;
   };
 
@@ -66,15 +71,18 @@ describe.skipIf(!ADMIN_URL)('Telegram auto-archive on PostgreSQL', () => {
     const uid = nextUid++;
     const { rows: [m] } = await h.pool.query(
       `INSERT INTO messages (account_id, uid, folder, subject, is_read, is_starred, body_text) VALUES ($1, $2, $3, $4, $5, $6, 'Hello')
-       RETURNING id, uid`, [acct.id, uid, folder, `m${uid}`, read, starred]);
+       RETURNING id, uid, subject`, [acct.id, uid, folder, `m${uid}`, read, starred]);
     for (const [dest, daysAgo] of pushes) {
       await h.pool.query('INSERT INTO telegram_pushes (message_id, destination_id, delivered_at) VALUES ($1, $2, $3)',
         [m.id, dest, new Date(Date.now() - daysAgo * DAY)]);
     }
-    return m;
+    return { ...m, uid: Number(m.uid) };
   };
-  const folderOf = async id => (await h.pool.query('SELECT folder FROM messages WHERE id = $1', [id])).rows[0]?.folder ?? null;
-  const pushesOf = async id => (await h.pool.query('SELECT destination_id FROM telegram_pushes WHERE message_id = $1', [id])).rows;
+  // A relocated row gets a new id, so rows are found by their subject.
+  const rowsOf = async m => (await h.pool.query('SELECT folder, uid::int AS uid, synced_at FROM messages WHERE subject = $1 ORDER BY folder', [m.subject])).rows;
+  const folderOf = async m => (await rowsOf(m)).map(r => r.folder).join(',') || null;
+  const pushesOf = async m => (await h.pool.query('SELECT destination_id FROM telegram_pushes WHERE message_id = $1', [m.id])).rows;
+  const countsOf = async (acct, path) => (await h.pool.query('SELECT total_count, unread_count FROM folders WHERE account_id = $1 AND path = $2', [acct.id, path])).rows[0];
 
   beforeAll(async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -92,6 +100,7 @@ describe.skipIf(!ADMIN_URL)('Telegram auto-archive on PostgreSQL', () => {
       gmail: await account('ann@gmail.com', 'imap.gmail.com', [['[Gmail]/All Mail', '\\All']]),
       qq: await account('ann@qq.com', 'imap.qq.com', [['Archive', '\\Archive']]),
       bare: await account('ann@bare.example', 'imap.bare.example', [['Sent', '\\Sent']]),
+      old: await account('ann@old.example', 'imap.old.example', [['Archive', '\\Archive']]),
     };
     dests = { codes: await destination('Codes', 1), ads: await destination('Ads', 7), bills: await destination('Bills', 30), work: await destination('Work', null) };
   }, 60_000);
@@ -105,6 +114,8 @@ describe.skipIf(!ADMIN_URL)('Telegram auto-archive on PostgreSQL', () => {
 
   beforeEach(async () => {
     await h.pool.query('DELETE FROM messages');
+    await h.pool.query('UPDATE folders SET total_count = 10, unread_count = 0, uid_validity = 1');
+    await h.pool.query('UPDATE telegram_destinations SET archive_after_days = CASE name WHEN $1 THEN 1 WHEN $2 THEN 7 WHEN $3 THEN 30 ELSE NULL END', ['Codes', 'Ads', 'Bills']);
     warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
 
@@ -133,14 +144,18 @@ describe.skipIf(!ADMIN_URL)('Telegram auto-archive on PostgreSQL', () => {
     const mgr = engine();
     expect(await runTelegramAutoArchive(mgr)).toMatchObject({ archived: 2, failed: 0 });
 
-    expect(mgr.moves.map(([, uid, from, to]) => [uid, from, to]).sort()).toEqual([[due.uid, 'INBOX', 'Archive'], [code.uid, 'INBOX', 'Archive']].map(([u, f, t]) => [Number(u), f, t]).sort());
-    expect(await folderOf(due.id)).toBe('Archive');
-    expect(await folderOf(code.id)).toBe('Archive');
-    for (const m of [unread, starred, recent, never, unpushed, alsoNever, notYetEverywhere]) expect(await folderOf(m.id)).toBe('INBOX');
-    expect(await folderOf(elsewhere.id)).toBe('Archive');
+    // The uid and the UIDVALIDITY its folder had when the rows were chosen.
+    expect(mgr.moves.map(([, uid, from, to, validity]) => [uid, from, to, validity]).sort())
+      .toEqual([[due.uid, 'INBOX', 'Archive', '1'], [code.uid, 'INBOX', 'Archive', '1']].sort());
+    expect(await rowsOf(due)).toEqual([expect.objectContaining({ folder: 'Archive', uid: 900 + due.uid })]);
+    expect(await folderOf(code)).toBe('Archive');
+    for (const m of [unread, starred, recent, never, unpushed, alsoNever, notYetEverywhere]) expect(await folderOf(m)).toBe('INBOX');
+    expect(await folderOf(elsewhere)).toBe('Archive');
     // Done with: a message moved back to INBOX later is not archived again.
-    expect(await pushesOf(due.id)).toEqual([]);
-    expect(await pushesOf(recent.id)).toHaveLength(1);
+    expect(await pushesOf(due)).toEqual([]);
+    expect(await pushesOf(recent)).toHaveLength(1);
+    expect(await countsOf(accounts.work, 'INBOX')).toEqual({ total_count: 8, unread_count: 0 });
+    expect(await countsOf(accounts.work, 'Archive')).toEqual({ total_count: 12, unread_count: 0 });
     expect(mgr._guardMoveUid).toHaveBeenCalledWith(accounts.work.id, 'INBOX', due.uid);
 
     const again = engine();
@@ -152,49 +167,133 @@ describe.skipIf(!ADMIN_URL)('Telegram auto-archive on PostgreSQL', () => {
     const m = await message(accounts.gmail, [[dests.ads, 8]]);
     const mgr = engine();
     expect(await runTelegramAutoArchive(mgr)).toMatchObject({ archived: 1 });
-    expect(mgr.moves).toEqual([['ann@gmail.com', Number(m.uid), 'INBOX', '[Gmail]/All Mail']]);
-    expect(await folderOf(m.id)).toBe(null);
+    expect(mgr.moves).toEqual([['ann@gmail.com', m.uid, 'INBOX', '[Gmail]/All Mail', '1']]);
+    expect(await folderOf(m)).toBe(null);
     expect((await h.pool.query('SELECT count(*)::int AS n FROM telegram_pushes WHERE message_id = $1', [m.id])).rows[0].n).toBe(0);
   });
 
-  it('archives Tencent mail too, through the same move', async () => {
+  it('archives Tencent mail too, through the same checked move', async () => {
     const m = await message(accounts.qq, [[dests.codes, 2]]);
     const mgr = engine();
     expect(await runTelegramAutoArchive(mgr)).toMatchObject({ archived: 1 });
-    expect(mgr.moves).toEqual([['ann@qq.com', Number(m.uid), 'INBOX', 'Archive']]);
-    expect(await folderOf(m.id)).toBe('Archive');
+    expect(mgr.moves).toEqual([['ann@qq.com', m.uid, 'INBOX', 'Archive', '1']]);
+    expect(await folderOf(m)).toBe('Archive');
   });
 
-  it('skips an account with no archive folder, saying so in the log', async () => {
-    const m = await message(accounts.bare, [[dests.ads, 8]]);
-    const other = await message(accounts.work, [[dests.ads, 8]]);
+  it('leaves INBOX alone while its UIDVALIDITY is unknown', async () => {
+    await h.pool.query("UPDATE folders SET uid_validity = NULL WHERE account_id = $1 AND path = 'INBOX'", [accounts.work.id]);
+    const m = await message(accounts.work, [[dests.ads, 8]]);
     const mgr = engine();
-    expect(await runTelegramAutoArchive(mgr)).toMatchObject({ archived: 1, skipped: 1 });
+    expect(await runTelegramAutoArchive(mgr)).toMatchObject({ archived: 0 });
+    expect(mgr.moves).toEqual([]);
+    expect(await folderOf(m)).toBe('INBOX');
+  });
+
+  it('checks each message again before its move: starred, marked unread, its days cleared or its folder regenerated since it was chosen', async () => {
+    const first = await message(accounts.work, [[dests.ads, 50]]);
+    const clearedLater = await message(accounts.work, [[dests.bills, 40]]);
+    const starredLater = await message(accounts.work, [[dests.ads, 19]]);
+    const unreadLater = await message(accounts.work, [[dests.ads, 18]]);
+    const regenerated = await message(accounts.qq, [[dests.ads, 17]]);
+    const mgr = engine({
+      move: async (account, uid) => {
+        await h.pool.query('UPDATE messages SET is_starred = true WHERE id = $1', [starredLater.id]);
+        await h.pool.query('UPDATE messages SET is_read = false WHERE id = $1', [unreadLater.id]);
+        await h.pool.query('UPDATE telegram_destinations SET archive_after_days = NULL WHERE id = $1', [dests.bills]);
+        await h.pool.query("UPDATE folders SET uid_validity = 2 WHERE account_id = $1 AND path = 'INBOX'", [accounts.qq.id]);
+        return { newUid: 900 + uid };
+      },
+    });
+    expect(await runTelegramAutoArchive(mgr)).toMatchObject({ due: 5, archived: 1, skipped: 4 });
+    expect(mgr.moves.map(([, uid]) => uid)).toEqual([first.uid]);
+    expect(await folderOf(first)).toBe('Archive');
+    for (const m of [clearedLater, starredLater, unreadLater, regenerated]) expect(await folderOf(m)).toBe('INBOX');
+  });
+
+  it('leaves the row and the counts alone when the move did not happen or was not confirmed', async () => {
+    const gone = await message(accounts.work, [[dests.ads, 8]]);
+    const unconfirmed = await message(accounts.work, [[dests.ads, 7.5]]);
+    const mgr = engine({ move: async (account, uid) => ({ reason: uid === gone.uid ? 'gone' : 'unconfirmed' }) });
+    expect(await runTelegramAutoArchive(mgr)).toMatchObject({ archived: 0, skipped: 2 });
+    expect(await folderOf(gone)).toBe('INBOX');
+    expect(await folderOf(unconfirmed)).toBe('INBOX');
+    expect(await countsOf(accounts.work, 'INBOX')).toEqual({ total_count: 10, unread_count: 0 });
+    expect(await countsOf(accounts.work, 'Archive')).toEqual({ total_count: 10, unread_count: 0 });
+    expect(await pushesOf(gone)).toHaveLength(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('not archived: gone'));
+  });
+
+  it('writes the move back only to the row still at that account, folder and uid', async () => {
+    const m = await message(accounts.work, [[dests.ads, 8]]);
+    // A sync rebuilt INBOX while the move ran, and the row now has another uid.
+    const mgr = engine({ move: async (account, uid) => {
+      await h.pool.query('UPDATE messages SET uid = 5000 WHERE id = $1', [m.id]);
+      return { newUid: 900 + uid };
+    } });
+    expect(await runTelegramAutoArchive(mgr)).toMatchObject({ archived: 0, skipped: 1 });
+    expect(await rowsOf(m)).toEqual([expect.objectContaining({ folder: 'INBOX', uid: 5000 })]);
+    expect(await countsOf(accounts.work, 'INBOX')).toEqual({ total_count: 10, unread_count: 0 });
+  });
+
+  it('writes back as the bulk archive does: a fresh synced_at, and a merge with a row the sync already filed', async () => {
+    const plain = await message(accounts.work, [[dests.ads, 9]]);
+    const filed = await message(accounts.work, [[dests.ads, 8]]);
+    await h.pool.query("UPDATE messages SET spam_user_override = 'ham' WHERE id = $1", [filed.id]);
+    await h.pool.query(`INSERT INTO messages (account_id, uid, folder, subject, is_read, synced_at)
+      VALUES ($1, $2, 'Archive', $3, true, NOW() - interval '1 hour')`, [accounts.work.id, 900 + filed.uid, filed.subject]);
+    const before = new Date(Date.now() - 1000);
+    expect(await runTelegramAutoArchive(engine())).toMatchObject({ archived: 2, failed: 0 });
+    const [moved] = await rowsOf(plain);
+    expect(moved).toMatchObject({ folder: 'Archive', uid: 900 + plain.uid });
+    expect(moved.synced_at.getTime()).toBeGreaterThanOrEqual(before.getTime());
+    const merged = (await h.pool.query('SELECT folder, uid::int AS uid, spam_user_override FROM messages WHERE subject = $1', [filed.subject])).rows;
+    expect(merged).toEqual([{ folder: 'Archive', uid: 900 + filed.uid, spam_user_override: 'ham' }]);
+  });
+
+  it('leaves accounts with no archive folder or no MOVE out before the limit, saying so in the log', async () => {
+    for (let i = 0; i < 3; i++) await message(accounts.bare, [[dests.ads, 30 + i]]);
+    for (let i = 0; i < 3; i++) await message(accounts.old, [[dests.ads, 30 + i]]);
+    const ready = await message(accounts.work, [[dests.ads, 8]]);
+    const mgr = engine({ noMove: ['ann@old.example'] });
+    expect(await runTelegramAutoArchive(mgr, { limit: 2 })).toEqual({ due: 1, archived: 1, failed: 0, skipped: 0 });
     expect(mgr.moves.map(([email]) => email)).toEqual(['ann@example.com']);
-    expect(await folderOf(m.id)).toBe('INBOX');
-    expect(await folderOf(other.id)).toBe('Archive');
+    expect(await folderOf(ready)).toBe('Archive');
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`account ${accounts.bare.id} has no archive folder`)));
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`account ${accounts.old.id} has no MOVE`)));
   });
 
   it('takes at most the limit in one run, the longest due first, and logs a move that fails', async () => {
     const older = await message(accounts.work, [[dests.ads, 20]]);
     const newer = await message(accounts.work, [[dests.ads, 9]]);
-    const mgr = engine();
-    expect(await runTelegramAutoArchive(mgr, { limit: 1 })).toMatchObject({ archived: 1 });
-    expect(await folderOf(older.id)).toBe('Archive');
-    expect(await folderOf(newer.id)).toBe('INBOX');
+    expect(await runTelegramAutoArchive(engine(), { limit: 1 })).toMatchObject({ archived: 1 });
+    expect(await folderOf(older)).toBe('Archive');
+    expect(await folderOf(newer)).toBe('INBOX');
 
-    const failing = engine();
-    failing.moveMessage.mockRejectedValue(new Error('connection lost'));
+    const failing = engine({ move: async () => { throw new Error('connection lost'); } });
     expect(await runTelegramAutoArchive(failing)).toMatchObject({ archived: 0, failed: 1 });
-    expect(await folderOf(newer.id)).toBe('INBOX');
-    expect(await pushesOf(newer.id)).toHaveLength(1);
+    expect(await folderOf(newer)).toBe('INBOX');
+    expect(await pushesOf(newer)).toHaveLength(1);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('connection lost'));
   });
 
+  it('runs once a day, also across a restart, remembered in the database', async () => {
+    await h.pool.query('DELETE FROM kv_store WHERE key = $1', [LAST_RUN_KEY]);
+    const m = await message(accounts.work, [[dests.ads, 8]]);
+    const first = engine();
+    expect(await runTelegramAutoArchiveDaily(first)).toMatchObject({ archived: 1 });
+    // A restart: a new process, the same database.
+    await message(accounts.work, [[dests.ads, 8]]);
+    const second = engine();
+    expect(await runTelegramAutoArchiveDaily(second)).toEqual({ skipped: 'ran today' });
+    expect(second.supportsMove).not.toHaveBeenCalled();
+    expect(second.moves).toEqual([]);
+    expect(await folderOf(m)).toBe('Archive');
+
+    await h.pool.query("UPDATE kv_store SET value = '2000-01-01' WHERE key = $1", [LAST_RUN_KEY]);
+    expect(await runTelegramAutoArchiveDaily(engine())).toMatchObject({ archived: 1 });
+  });
+
   it('records the destination a notification reached in telegram_pushes', async () => {
-    await h.pool.query("UPDATE telegram_destinations SET enabled = true, is_default = true, bot_token = $2, chat_id = '42' WHERE id = $1",
-      [dests.ads, 'unused']);
     const m = await message(accounts.work, [], { read: false });
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 1 } }) });
     vi.stubGlobal('fetch', fetchMock);
@@ -202,7 +301,8 @@ describe.skipIf(!ADMIN_URL)('Telegram auto-archive on PostgreSQL', () => {
     process.env.ENCRYPTION_KEY = 'cd'.repeat(32);
     try {
       const { encrypt } = await import('./encryption.js');
-      await h.pool.query('UPDATE telegram_destinations SET bot_token = $2 WHERE id = $1', [dests.ads, encrypt(`1:${'test-token-'.repeat(3)}`)]);
+      await h.pool.query("UPDATE telegram_destinations SET enabled = true, is_default = true, bot_token = $2, chat_id = '42' WHERE id = $1",
+        [dests.ads, encrypt(`1:${'test-token-'.repeat(3)}`)]);
       await notifyTelegram({ userId: user, accountName: 'Work', alertMessages: [{ id: m.id, subject: 'Hello', fromEmail: 'a@example.com' }], routes: [[{ ai: 'off' }]] });
     } finally {
       vi.unstubAllGlobals();

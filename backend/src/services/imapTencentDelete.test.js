@@ -169,9 +169,12 @@ function connectionTo(server) {
       const to = attributes[1].value;
       const uids = uidSet(attributes[0].value, server.folders[from].uids);
       log('UID MOVE', uids, to);
-      const { src } = relocate(server, from, to, uids);
+      const { src, uidMap } = relocate(server, from, to, uids);
       src.uids = src.uids.filter(u => !uids.includes(u));
-      return { next: () => {}, response: { attributes: [] } };
+      // With UIDPLUS the tagged OK carries COPYUID (RFC 4315), as imap.qq.com's does.
+      const copyUid = this.capabilities.has('UIDPLUS') && uids.length
+        ? [{ section: ['COPYUID', '1', [...uidMap.keys()].join(','), [...uidMap.values()].join(',')].map(value => ({ value })) }] : [];
+      return { next: () => {}, response: { attributes: copyUid } };
     },
     messageMove(range, destination, options) {
       return imapflowMove(this, [].concat(range).join(','), destination, options);
@@ -439,39 +442,89 @@ describe('a Tencent spam auto-move without MOVE', () => {
 });
 
 // The daily auto-archive by Telegram destination (telegramAutoArchive.js) archives Tencent mail
-// through the account's ordinary move, so the move stays a MOVE, or a COPY and a \Deleted flag.
+// with MOVE alone: a server without it is left out, so there is no COPY and \Deleted flag to half
+// succeed. The move checks UIDVALIDITY and the uid under the INBOX lock, and only a move the
+// server confirmed with COPYUID is written back.
 describe('the Telegram auto-archive on a Tencent account', () => {
-  const run = async () => {
+  let writes;
+  const run = async ({ uidValidity = '1', eligible = true } = {}) => {
     server.folders.Archive = { uids: [5], uidNext: 6, uidValidity: 1n, deleted: new Set() };
-    query.mockImplementation(async (sql) => {
-      if (sql.includes('FROM telegram_pushes')) return { rows: [{ id: 'm1', uid: 8362, account_id: 'qq' }] };
+    writes = [];
+    query.mockImplementation(async (sql, params) => {
+      if (sql.includes('SELECT DISTINCT m.account_id')) return { rows: [{ account_id: 'qq' }] };
+      if (sql.includes('ORDER BY due.pushed_at')) return { rows: [{ id: 'm1', uid: 8362, account_id: 'qq', uid_validity: uidValidity }] };
+      if (sql.includes('SELECT 1') && sql.includes('FROM telegram_pushes')) return { rows: eligible ? [{}] : [] };
       if (sql.includes('FROM email_accounts')) return { rows: [qq] };
       if (sql.includes("special_use = '\\Archive'")) return { rows: [{ path: 'Archive' }] };
-      if (sql.startsWith('UPDATE messages SET folder')) return { rows: [{ is_read: true }], rowCount: 1 };
-      if (sql.startsWith('DELETE FROM messages')) return { rows: [], rowCount: 1 };
+      if (sql.includes('WITH deleted AS')) {
+        writes.push(params);
+        return { rows: [{ id: 'm1', is_read: true, relocated_: true }], rowCount: 1 };
+      }
+      if (/^\s*(UPDATE|DELETE|INSERT)/.test(sql) && sql.includes('messages')) writes.push(params);
       return { rows: [], rowCount: 0 };
     });
     return runTelegramAutoArchive(mgr);
   };
 
-  it('moves the message with MOVE and expunges nothing', async () => {
+  it('moves the message with MOVE, writes it back under the uid COPYUID named, and expunges nothing', async () => {
     expect(await run()).toMatchObject({ archived: 1, failed: 0 });
     expect(sent('UID MOVE')).toEqual([['UID MOVE', [8362], 'Archive']]);
     expect(sent('COPY')).toEqual([]);
     expect(sent('STORE +FLAGS')).toEqual([]);
     expectNothingExpunged();
     expect(server.folders.INBOX.uids).toEqual([2, 8363]);
+    // ids, ids with a new uid, the new uids, the archive, then account, folder and uid of the source.
+    expect(writes).toEqual([[['m1'], ['m1'], [6], 'Archive', 'qq', 'INBOX', 8362]]);
+    expect(query.mock.calls.filter(([sql]) => sql.includes('UPDATE folders')).map(([, p]) => p.slice(2))).toEqual([['qq', 'INBOX'], ['qq', 'Archive']]);
   });
 
   for (const caps of [QQ_CAPS.filter(c => c !== 'MOVE'), QQ_CAPS.filter(c => c !== 'MOVE' && c !== 'UIDPLUS')]) {
-    it(`without MOVE copies and flags the source \\Deleted, never expunging (${caps.includes('UIDPLUS') ? 'with' : 'without'} UIDPLUS)`, async () => {
+    it(`leaves a server without MOVE out, sending it nothing (${caps.includes('UIDPLUS') ? 'with' : 'without'} UIDPLUS)`, async () => {
       server = makeServer({ capabilities: caps });
-      expect(await run()).toMatchObject({ failed: 0 });
-      expect(sent('COPY')).toEqual([['COPY', [8362], 'Archive']]);
-      expect(sent('STORE +FLAGS')).toEqual([['STORE +FLAGS', '\\Deleted', '8362']]);
+      expect(await run()).toEqual({ due: 0, archived: 0, failed: 0, skipped: 0 });
+      expect(sent('COPY')).toEqual([]);
+      expect(sent('STORE +FLAGS')).toEqual([]);
       expect(sent('UID MOVE')).toEqual([]);
+      expect(sent('SELECT')).toEqual([]);
       expectNothingExpunged();
-      expect(server.folders.INBOX.uids).toContain(2);
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('account qq has no MOVE on its server'));
     });
   }
+
+  it('sends no move when INBOX is in another UIDVALIDITY generation than the row', async () => {
+    server.folders.INBOX.uidValidity = 2n;
+    server.content.set('INBOX:8362', { messageId: '<unrelated@example.com>', subject: 'Unrelated replacement' });
+    expect(await run()).toMatchObject({ archived: 0, skipped: 1 });
+    expect(sent('UID MOVE')).toEqual([]);
+    expect(server.folders.INBOX.uids).toContain(8362);
+    expect(writes).toEqual([]);
+  });
+
+  it('sends no move when the row\'s UIDVALIDITY is unknown', async () => {
+    expect(await run({ uidValidity: null })).toMatchObject({ archived: 0, skipped: 1 });
+    expect(sent('UID MOVE')).toEqual([]);
+  });
+
+  it('sends no move for a uid no longer in INBOX, and leaves the row and the counts alone', async () => {
+    server.folders.INBOX.uids = [2, 8363];
+    expect(await run()).toMatchObject({ archived: 0, skipped: 1 });
+    expect(sent('UID MOVE')).toEqual([]);
+    expect(writes).toEqual([]);
+    expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE folders'))).toBe(false);
+  });
+
+  it('writes nothing back for a move without COPYUID', async () => {
+    server = makeServer({ capabilities: QQ_CAPS.filter(c => c !== 'UIDPLUS') });
+    expect(await run()).toMatchObject({ archived: 0, skipped: 1 });
+    expect(sent('UID MOVE')).toEqual([['UID MOVE', [8362], 'Archive']]);
+    expect(writes).toEqual([]);
+    expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE folders'))).toBe(false);
+    expectNothingExpunged();
+  });
+
+  it('sends no move for a message starred or marked unread after it was chosen', async () => {
+    expect(await run({ eligible: false })).toMatchObject({ archived: 0, skipped: 1 });
+    expect(sent('UID MOVE')).toEqual([]);
+    expect(writes).toEqual([]);
+  });
 });

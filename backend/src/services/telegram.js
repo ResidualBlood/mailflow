@@ -9,6 +9,7 @@ import { storeFetchedBody } from './messageBodyStore.js';
 import { snippetFromBody } from './messageParser.js';
 import { composeHtmlToText } from './emailSanitizer.js';
 import { getMailEngine } from '../plugins/mailEngine.js';
+import { markdownToTelegramHtml, telegramHtmlToPlain } from './telegramMarkdown.js';
 
 export const TELEGRAM_TEXT_LIMIT = 4096;
 export const SPLIT_AT = 3500;
@@ -92,7 +93,6 @@ const localeText = language => locales[Object.hasOwn(locales, language) ? langua
 export function cleanAiText(raw) {
   if (typeof raw !== 'string') return '';
   return raw
-    .replace(/\*\*/g, '')
     .replace(/\r\n?/g, '\n')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
@@ -114,7 +114,7 @@ export function telegramMessage({ label, account, sender, subject, excerpt, exce
 
 export function analysisMessage({ title, text, truncated, error, language }) {
   if (error) return `🤖 ⚠️ <i>${escapeHtml(localeText(language).analysisFailed.replace('{reason}', flat(error, 300)))}</i>`;
-  return `🤖 <b>${escapeHtml(flat(title, 60))}</b>\n${escapeHtml(text)}${truncated ? `\n<i>${escapeHtml(localeText(language).truncated)}</i>` : ''}`;
+  return `🤖 <b>${escapeHtml(flat(title, 60))}</b>\n${markdownToTelegramHtml(text)}${truncated ? `\n<i>${escapeHtml(localeText(language).truncated)}</i>` : ''}`;
 }
 
 const HTML_TOKEN = /<(\/?)([a-z][a-z0-9-]*)[^>]*>|&#?[a-z0-9]+;|[\uD800-\uDBFF][\uDC00-\uDFFF]|[\s\S]/gi;
@@ -453,16 +453,28 @@ async function recordDelivery(id, revision, error) {
 
 const chatFields = row => ({ chat_id: row.chat_id, ...(row.message_thread_id == null ? {} : { message_thread_id: Number(row.message_thread_id) }) });
 
+const CANNOT_PARSE = /can't parse entities/i;
+
 async function sendParts({ row, token }, text, { parseMode, split = true, language, replyTo, urgent = false, check } = {}) {
   const parts = parseMode ? telegramParts(text, { split, language }) : [clip(text, TELEGRAM_TEXT_LIMIT)];
   const sent = [];
   for (const [i, part] of parts.entries()) {
     if (i > 0) await sleep(PART_GAP_MS);
+    const payload = {
+      ...chatFields(row), text: part, ...(parseMode ? { parse_mode: parseMode } : {}), link_preview_options: { is_disabled: true },
+      ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
+    };
     try {
-      sent.push(await sendTelegram(token, {
-        ...chatFields(row), text: part, ...(parseMode ? { parse_mode: parseMode } : {}), link_preview_options: { is_disabled: true },
-        ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
-      }, { urgent, check }));
+      try {
+        sent.push(await sendTelegram(token, payload, { urgent, check }));
+      } catch (err) {
+        if (parseMode !== 'HTML' || err.status !== 400 || !CANNOT_PARSE.test(err.message)) throw err;
+        // Telegram refused the markup, not the message: say the same thing without it rather than lose it.
+        console.warn(`Telegram could not parse part ${i + 1} of a message to destination ${row.id}, resending it as plain text: ${err.message}`);
+        const plain = { ...payload, text: clip(telegramHtmlToPlain(part), TELEGRAM_TEXT_LIMIT) };
+        delete plain.parse_mode;
+        sent.push(await sendTelegram(token, plain, { urgent, check }));
+      }
     } catch (err) {
       return { sent, error: err.message, ...(err.cancelled ? { cancelled: true } : {}), ...(err.status ? { status: err.status } : {}) };
     }

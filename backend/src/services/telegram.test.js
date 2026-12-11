@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./db.js', () => ({ query: vi.fn(), withTransaction: vi.fn() }));
 vi.mock('./encryption.js', () => ({ isEncrypted: value => value?.startsWith('encrypted:'), encrypt: value => value ? `encrypted:${value}` : value, decrypt: value => value?.replace(/^encrypted:/, '') }));
@@ -11,6 +12,7 @@ import { getUserAiAccess } from './aiAccess.js';
 import { getMailEngine } from '../plugins/mailEngine.js';
 import { storeFetchedBody } from './messageBodyStore.js';
 import { aiLanguageInstruction } from './aiLanguage.js';
+import { telegramHtmlToPlain } from './telegramMarkdown.js';
 import {
   clearTelegramAnnouncements, clearTelegramQueues, clip, cleanAiText, createDestination, deleteDestination, escapeHtml, extractVerificationCode, getTelegram, notifyTelegram, notifyTelegramJunk,
   PART_GAP_MS, redactTokens, sendTelegram, sendTelegramAlert, splitTelegramHtml, telegramMessage, telegramParts, TELEGRAM_TEXT_LIMIT, updateDestination,
@@ -324,8 +326,59 @@ describe('AI after the notification', () => {
     expect(await result).toEqual({ deliveries: [{ destinationId: DEFAULT_ID, messageId: 'm2', sent: [{ message_id: 1 }], replies: [{ message_id: 2 }] }] });
     const reply = messagesSent()[1];
     expect(reply).toMatchObject({ chat_id: GROUP, message_thread_id: 7, reply_parameters: { message_id: 1, allow_sending_without_reply: true } });
-    expect(reply.text).toBe('🤖 <b>Research note</b>\n核心观点：看多 SPY\n- 支撑 590 &amp; 阻力 &lt;610&gt;');
+    expect(reply.parse_mode).toBe('HTML');
+    expect(reply.text).toBe('🤖 <b>Research note</b>\n<b>核心观点</b>：看多 SPY\n• 支撑 590 &amp; 阻力 &lt;610&gt;');
     expect(telegramHtmlProblem(reply.text)).toBeNull();
+  });
+
+  describe('Markdown in an AI reply', () => {
+    const samples = ['nvda', 'nbis'].map(name => [name, readFileSync(new URL(`./__fixtures__/ai-markdown/sample-${name}.md`, import.meta.url), 'utf8')]);
+    const LINK = '<a href="https://www.tenetresearch.ai/app?tab=marketfeed">';
+    const refusal = { description: "Bad Request: can't parse entities: Unsupported start tag at byte offset 7" };
+
+    it.each(samples)('is sent as Telegram HTML, not as Markdown symbols (%s)', async (_, markdown) => {
+      completeText.mockResolvedValue(markdown);
+      await send([report], [[{ aiActionId: 'act-research' }]]);
+      const reply = messagesSent()[1];
+      expect(reply.parse_mode).toBe('HTML');
+      expect(reply.text).not.toMatch(/###|^\s*\* |^---|\]\(http/m);
+      expect(reply.text).toContain('•');
+      expect(reply.text).toContain(LINK);
+      expect(reply.text).toContain('<b>');
+      expect(telegramHtmlProblem(reply.text)).toBeNull();
+    });
+
+    it('resends a reply Telegram cannot parse as plain text, with a warning', async () => {
+      completeText.mockResolvedValue(samples[1][1]);
+      fetchMock.mockResolvedValueOnce(ok(1)).mockResolvedValueOnce(fail(400, refusal)).mockResolvedValue(ok(3));
+      const result = await send([report], [[{ aiActionId: 'act-research' }]]);
+      const [, tried, resent] = messagesSent();
+      expect(tried.parse_mode).toBe('HTML');
+      expect(resent).not.toHaveProperty('parse_mode');
+      expect(resent.reply_parameters).toEqual(tried.reply_parameters);
+      expect(resent.text).toBe(telegramHtmlToPlain(tried.text));
+      expect(resent.text).toContain('Tenet Research Live Feed');
+      expect(resent.text).not.toMatch(/[<>]|###|^\s*\* |\]\(http/m);
+      expect(result.deliveries[0].replies).toEqual([{ message_id: 3 }]);
+      expect(result.deliveries[0]).not.toHaveProperty('replyError');
+      expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining("resending it as plain text: Telegram returned HTTP 400: Bad Request: can't parse entities"));
+    });
+
+    it('reports any other Telegram refusal as before, without a plain-text resend', async () => {
+      completeText.mockResolvedValue(samples[1][1]);
+      fetchMock.mockResolvedValueOnce(ok(1)).mockResolvedValueOnce(fail(400, { description: 'Bad Request: message is too long' }));
+      const result = await send([report], [[{ aiActionId: 'act-research' }]]);
+      expect(messagesSent()).toHaveLength(2);
+      expect(result.deliveries[0].replyError).toBe('Telegram returned HTTP 400: Bad Request: message is too long');
+    });
+
+    it('reports a refusal of the plain-text resend itself', async () => {
+      completeText.mockResolvedValue(samples[1][1]);
+      fetchMock.mockResolvedValueOnce(ok(1)).mockResolvedValueOnce(fail(400, refusal)).mockResolvedValueOnce(fail(403, { description: 'Forbidden: bot was kicked' }));
+      const result = await send([report], [[{ aiActionId: 'act-research' }]]);
+      expect(messagesSent()).toHaveLength(3);
+      expect(result.deliveries[0].replyError).toBe('Telegram returned HTTP 403: Forbidden: bot was kicked');
+    });
   });
 
   it('marks an analysis cut at the output limit', async () => {
@@ -443,8 +496,8 @@ describe('AI after the notification', () => {
     expect(logs.warn).toHaveBeenCalledWith('Telegram AI summary failed for user u1: AI summary timed out after 10 s');
   });
 
-  it('strips Markdown bold before escaping', () => {
-    expect(cleanAiText('**a < b** and snake__case\r\n\r\n\r\n**d**')).toBe('a < b and snake__case\n\nd');
+  it('normalizes line breaks and leaves Markdown for the converter', () => {
+    expect(cleanAiText('**a < b** and snake__case\r\n\r\n\r\n**d**')).toBe('**a < b** and snake__case\n\n**d**');
     expect(cleanAiText(null)).toBe('');
   });
 });

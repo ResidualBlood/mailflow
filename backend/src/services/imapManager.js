@@ -1738,7 +1738,7 @@ const HEADER_ONLY_QUERY = { uid: true, flags: true, internalDate: true, size: tr
 async function* fetchFromHeaders(client, ids, { uid = true } = {}) {
   for await (const msg of client.fetch(ids.join(','), HEADER_ONLY_QUERY, { uid })) {
     if (!msg.headers?.length) continue;
-    yield { ...msg, envelope: envelopeFromHeaders(msg.headers) };
+    yield { ...msg, envelope: envelopeFromHeaders(msg.headers), fromHeaderBlock: true };
   }
 }
 
@@ -5585,7 +5585,11 @@ export class ImapManager {
               const arrival = !preexisting(parsed.uid) && parsed.uid > arrivalFloor && !parsed.isRead && deliveredRecently(msg);
               if (!parsed.isRead) {
                 newMessages.push({ ...parsed, id: result.rows[0].id, accountId: account.id, folder });
-                if (!preexisting(parsed.uid)) pushableIds.add(result.rows[0].id);
+                // A message taken in from its header block (fetchFromHeaders) at or below the UIDs
+                // this folder already held is old mail a FETCH had left out, filled in now: it is
+                // not announced. One above them has just arrived and is.
+                const filledIn = msg.fromHeaderBlock && parsed.uid <= arrivalFloor;
+                if (!preexisting(parsed.uid) && !filledIn) pushableIds.add(result.rows[0].id);
                 if (arrival && folder !== 'INBOX') otherArrivals.push(newMessages[newMessages.length - 1]);
               }
               const verdict = this.maybeClassifyNewMessage(account, result.rows[0].id, parsed, { notifySpam: arrival && folder === 'INBOX' });

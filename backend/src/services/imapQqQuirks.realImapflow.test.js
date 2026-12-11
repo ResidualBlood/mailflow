@@ -303,3 +303,29 @@ describe('a UID the backfill gives up on', () => {
     warn.mockRestore();
   });
 });
+
+// From the second review: a folder already in use, boundary 0 (it predates migration 0086).
+describe('a message filled in from its header block in a folder already in use', () => {
+  it('below the UIDs the folder held is taken in, unread, and not pushed', async () => {
+    fake.state.inbox = [message(101), message(102, { messageId: QUOTED_ID }), message(103)];
+    const { mgr, upserts } = arrangeInbox({ cachedUids: [101, 103], boundary: 0 });
+    const client = await connect();
+    await mgr.syncMessages(qq, client, 'INBOX', 20, false, true);
+    expect(upserts.get(102)).toMatchObject({ messageId: QUOTED_ID, isRead: false });
+    expect(fake.state.commands.some(c => /UID FETCH 102 .*BODY\.PEEK\[HEADER\]/.test(c) && !/ENVELOPE/.test(c))).toBe(true);
+    expect(pushedUids()).toEqual([]);
+    expect(forbidden()).toEqual([]);
+  });
+
+  it('above them has just arrived: it is pushed once, and not again on the next sync', async () => {
+    fake.state.inbox = [message(101), message(102), message(103, { messageId: QUOTED_ID })];
+    fake.state.uidIndexMax = 102;
+    const { mgr } = arrangeInbox({ cachedUids: [101, 102] });
+    const client = await connect();
+    await mgr.syncMessages(qq, client, 'INBOX', 20, false, true);
+    fake.state.uidIndexMax = 103;
+    await mgr.syncMessages(qq, client, 'INBOX', 20, false, true);
+    expect(pushedUids()).toEqual([[103]]);
+    expect(forbidden()).toEqual([]);
+  });
+});

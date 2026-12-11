@@ -5292,12 +5292,17 @@ export class ImapManager {
           [account.id, folder]
         );
         const dbUnreadCount = parseInt(ucRow.n || 0);
-        await query(`
+        // Also reads the UIDNEXT the last verified reconcile of this folder stored, which is
+        // where its new mail starts across a restart (arrivalFloor below).
+        const { rows: [folderRow] } = await query(`
           INSERT INTO folders (account_id, path, name, total_count, unread_count, uid_validity)
           VALUES ($1, $2, $2, $3, $4, $5)
           ON CONFLICT (account_id, path) DO UPDATE
           SET unread_count = $4, uid_validity = COALESCE($5, folders.uid_validity), updated_at = NOW()
+          RETURNING status_synced_uid_next, status_synced_uid_validity
         `, [account.id, folder, 0, dbUnreadCount, currentValidity]);
+        const checkpointedUidNext = currentValidity && String(folderRow?.status_synced_uid_validity) === String(currentValidity)
+          ? Number(folderRow.status_synced_uid_next) || null : null;
 
         // Omit body parts for providers that throttle BODY[] fetches, and when
         // noBodyParts is set. Envelope/flags/uid/bodyStructure always fetched.
@@ -5322,10 +5327,15 @@ export class ImapManager {
         // Mail above this UID has just arrived; the first sync of a folder, a new UID epoch and
         // the holes a later pass fills hold none. The UIDNEXT the last completed sync saw keeps it
         // from dropping when the highest cached message is deleted, and stands in for an empty
-        // folder.
+        // folder; the one the last verified reconcile stored does so across a restart. A known
+        // UIDNEXT of 1 (a mailbox that never held mail) is a floor too.
         const syncedUidNext = this._syncedUidNext?.get(`${account.id}\n${folder}`);
-        const knownFloor = syncedUidNext?.validity === String(currentValidity) ? syncedUidNext.uidNext - 1 : 0;
-        const arrivalFloor = uidValidityChanged || (maxKnownUid === 0 && knownFloor === 0) ? null : Math.max(maxKnownUid, knownFloor);
+        const uidNexts = [
+          syncedUidNext?.validity === String(currentValidity) ? syncedUidNext.uidNext : null,
+          checkpointedUidNext,
+        ].filter(n => n != null);
+        const knownFloor = uidNexts.length ? Math.max(...uidNexts) - 1 : null;
+        const arrivalFloor = uidValidityChanged || (maxKnownUid === 0 && knownFloor === null) ? null : Math.max(maxKnownUid, knownFloor ?? 0);
         // Unread mail that just arrived in a folder other than INBOX, announced if it is Junk.
         const otherArrivals = [];
         // INBOX arrival id -> promise of its antispam verdict, for the notification.
@@ -5789,9 +5799,11 @@ export class ImapManager {
           if (newMessages.length > 0) broadcastedNewMessages = true;
           // Notifications — INBOX only, alert-eligible messages only. Non-inbox folder syncs
           // (Archive, Spam, on-demand) can surface old or filtered messages; sending push
-          // for them or for mark_read-silenced messages would be misleading.
+          // for them or for mark_read-silenced messages would be misleading. Nor does the sync
+          // with no floor yet (a new account, a new UID epoch): its unread mail was already
+          // there, and a push would also mark it read on the server (markReadAfterPush).
           // Fire-and-forget: push errors are non-fatal.
-          if (folder === 'INBOX' && alertMessages.length > 0) {
+          if (folder === 'INBOX' && alertMessages.length > 0 && arrivalFloor !== null) {
             notifyNewMail({ userId: account.user_id, accountName: account.name, alertMessages, alertCount, spamVerdicts });
           }
           // Pre-warm the body cache for newly arrived messages so clicking one

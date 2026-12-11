@@ -8247,9 +8247,10 @@ export class ImapManager {
   // The Telegram auto-archive's move (telegramAutoArchive.js), which no one watches. Under the
   // source folder's lock, before anything is sent: the folder must still be in the UIDVALIDITY
   // generation the row was read in (an unknown one on either side counts as changed), the server
-  // must have MOVE, and the uid must still be in the folder. Resolves { newUid } only when the
-  // server named the moved message's new uid; otherwise { reason }, and the row is the sync's to
-  // put right: 'uidValidity', 'noMove' and 'gone' sent no move, 'unconfirmed' did.
+  // must have MOVE, and the uid must still be in the folder. Resolves { newUid, uidValidity } (the
+  // destination's, from COPYUID) only when the server named the moved message's new uid; otherwise
+  // { reason }, and the row is the sync's to put right: 'uidValidity', 'noMove' and 'gone' sent
+  // no move, 'unconfirmed' did.
   async moveMessageChecked(account, uid, fromFolder, toFolder, { expectUidValidity }) {
     return withFreshClient(account, async client => {
       const lock = await client.getMailboxLock(fromFolder);
@@ -8264,7 +8265,7 @@ export class ImapManager {
         const result = await moveUids(client, String(uid), toFolder, moveOptsFor(account));
         if (result === false) throw new Error('messageMove returned false: the server did not confirm the move');
         const newUid = result?.uidMap?.get(Number(uid));
-        return newUid ? { newUid } : { reason: 'unconfirmed' };
+        return newUid ? { newUid, uidValidity: result.uidValidity } : { reason: 'unconfirmed' };
       } finally {
         lock.release();
       }

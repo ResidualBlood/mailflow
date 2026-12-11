@@ -28,7 +28,7 @@ vi.mock('./spamPipeline.js', () => ({ classifyAndTagMessage: vi.fn() }));
 vi.mock('./mailAccess.js', () => ({ getAccountAddresses: vi.fn(async () => []) }));
 
 import { ImapManager, evictPool, TRASH_DELETE_UNSUPPORTED } from './imapManager.js';
-import { runTelegramAutoArchive } from './telegramAutoArchive.js';
+import { runTelegramAutoArchive, runTelegramAutoArchiveDaily, startTelegramAutoArchive } from './telegramAutoArchive.js';
 import { ImapFlow } from 'imapflow';
 import { classifyAndTagMessage } from './spamPipeline.js';
 import { query } from './db.js';
@@ -173,7 +173,7 @@ function connectionTo(server) {
       src.uids = src.uids.filter(u => !uids.includes(u));
       // With UIDPLUS the tagged OK carries COPYUID (RFC 4315), as imap.qq.com's does.
       const copyUid = this.capabilities.has('UIDPLUS') && uids.length
-        ? [{ section: ['COPYUID', '1', [...uidMap.keys()].join(','), [...uidMap.values()].join(',')].map(value => ({ value })) }] : [];
+        ? [{ section: ['COPYUID', String(server.folders[to].uidValidity), [...uidMap.keys()].join(','), [...uidMap.values()].join(',')].map(value => ({ value })) }] : [];
       return { next: () => {}, response: { attributes: copyUid } };
     },
     messageMove(range, destination, options) {
@@ -447,7 +447,7 @@ describe('a Tencent spam auto-move without MOVE', () => {
 // server confirmed with COPYUID is written back.
 describe('the Telegram auto-archive on a Tencent account', () => {
   let writes;
-  const run = async ({ uidValidity = '1', eligible = true } = {}) => {
+  const run = async ({ uidValidity = '1', eligible = true, archiveValidity = '1' } = {}) => {
     server.folders.Archive = { uids: [5], uidNext: 6, uidValidity: 1n, deleted: new Set() };
     writes = [];
     query.mockImplementation(async (sql, params) => {
@@ -456,11 +456,15 @@ describe('the Telegram auto-archive on a Tencent account', () => {
       if (sql.includes('SELECT 1') && sql.includes('FROM telegram_pushes')) return { rows: eligible ? [{}] : [] };
       if (sql.includes('FROM email_accounts')) return { rows: [qq] };
       if (sql.includes("special_use = '\\Archive'")) return { rows: [{ path: 'Archive' }] };
+      if (sql.includes('uid_validity FROM folders')) return { rows: archiveValidity == null ? [] : [{ uid_validity: archiveValidity }] };
       if (sql.includes('WITH deleted AS')) {
         writes.push(params);
         return { rows: [{ id: 'm1', is_read: true, relocated_: true }], rowCount: 1 };
       }
-      if (/^\s*(UPDATE|DELETE|INSERT)/.test(sql) && sql.includes('messages')) writes.push(params);
+      if (/^\s*(UPDATE|DELETE|INSERT)/.test(sql) && sql.includes('messages')) {
+        writes.push(params);
+        if (sql.startsWith('DELETE FROM messages')) return { rows: [{ id: 'm1', account_id: 'qq', folder: 'INBOX', uid: 8362, is_read: true }], rowCount: 1 };
+      }
       return { rows: [], rowCount: 0 };
     });
     return runTelegramAutoArchive(mgr);
@@ -522,9 +526,151 @@ describe('the Telegram auto-archive on a Tencent account', () => {
     expectNothingExpunged();
   });
 
+  for (const [label, archiveValidity] of [['of another UIDVALIDITY generation than the server named', '7'], ['of an unknown UIDVALIDITY', null]]) {
+    it(`drops the INBOX row without a second move when the archive's rows are ${label}, for its sync to file the message`, async () => {
+      query.mockClear();
+      const result = await run({ archiveValidity });
+      expect(result).toMatchObject({ archived: 1, failed: 0 });
+      expect(sent('UID MOVE')).toEqual([['UID MOVE', [8362], 'Archive']]);
+      expect(writes).toEqual([['m1', 'qq', 8362]]);
+      expect(query.mock.calls.some(([sql]) => sql.includes('WITH deleted AS'))).toBe(false);
+      expect(query.mock.calls.filter(([sql]) => sql.includes('UPDATE folders')).map(([, p]) => p.slice(2))).toEqual([['qq', 'INBOX']]);
+      expect(mgr.syncFolderOnDemand).toHaveBeenCalledWith(qq, 'Archive');
+      expectNothingExpunged();
+    });
+  }
+
   it('sends no move for a message starred or marked unread after it was chosen', async () => {
     expect(await run({ eligible: false })).toMatchObject({ archived: 0, skipped: 1 });
     expect(sent('UID MOVE')).toEqual([]);
     expect(writes).toEqual([]);
+  });
+});
+
+// Moved from the second independent review (review-auto-archive.md, round two, A). Its seed now
+// also answers the archive's stored UIDVALIDITY (1, as the fake server's), which the write-back reads.
+describe('independent review round two', () => {
+  const oldUid = 8362;
+  function seed({ rows, still = () => true, relocateRow, onClaim } = {}) {
+    const candidate = { id: 'm1', uid: oldUid, account_id: qq.id, uid_validity: '1' };
+    const data = rows ?? [candidate];
+    server.folders.Archive = { uids: [5], uidNext: 6, uidValidity: 1n, deleted: new Set() };
+    query.mockImplementation(async (sql, params) => {
+      if (sql.includes('INSERT INTO kv_store')) return { rowCount: onClaim?.() ?? 1 };
+      if (sql.includes('SELECT DISTINCT m.account_id')) return { rows: [...new Set(data.map(m => m.account_id))].map(account_id => ({ account_id })) };
+      if (sql.includes('ORDER BY due.pushed_at')) return { rows: data.filter(m => params[0].includes(m.account_id)).slice(0, params[1]) };
+      if (sql.includes('SELECT 1') && sql.includes('FROM telegram_pushes')) return { rows: still(params) ? [{}] : [] };
+      if (sql.includes('SELECT * FROM email_accounts')) return { rows: [params[0] === qq.id ? qq : { ...qq, id: params[0] }] };
+      if (sql.includes('SELECT path FROM folders')) return { rows: params[0] === qq.id ? [{ path: 'Archive' }] : [] };
+      if (sql.includes('uid_validity FROM folders')) return { rows: [{ uid_validity: '1' }] };
+      if (sql.includes('WITH deleted AS')) return relocateRow?.(sql, params) ?? { rows: [{ id: 'm1', is_read: true, relocated_: true }], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    });
+    return candidate;
+  }
+
+  it('R1 UID generation: never moves the unrelated replacement', async () => {
+    seed();
+    server.folders.INBOX.uidValidity = 2n;
+    server.content.set('INBOX:8362', { messageId: '<unrelated@example.com>', subject: 'Unrelated replacement' });
+    expect(await runTelegramAutoArchive(mgr)).toMatchObject({ archived: 0, skipped: 1 });
+    expect(sent('UID MOVE')).toEqual([]);
+    expect(server.content.get('Archive:6')).toBeUndefined();
+  });
+
+  it('R1 missing UID: leaves accounting and the source row alone', async () => {
+    seed();
+    server.folders.INBOX.uids = [2, 8363];
+    expect(await runTelegramAutoArchive(mgr)).toMatchObject({ archived: 0, skipped: 1 });
+    expect(sent('UID MOVE')).toEqual([]);
+    expect(query.mock.calls.some(([sql]) => sql.includes('DELETE FROM messages') || sql.includes('UPDATE folders'))).toBe(false);
+  });
+
+  it('R1 changed eligibility: simulates an intervening star after selecting', async () => {
+    let starred = false;
+    seed({ still: () => !starred });
+    const previous = query.getMockImplementation();
+    query.mockImplementation(async (sql, params) => {
+      const result = await previous(sql, params);
+      if (sql.includes('ORDER BY due.pushed_at')) starred = true;
+      return result;
+    });
+    expect(await runTelegramAutoArchive(mgr)).toMatchObject({ archived: 0, skipped: 1 });
+    expect(sent('UID MOVE')).toEqual([]);
+  });
+
+  it('R1 no MOVE: no COPY or STORE across two attempts', async () => {
+    server = makeServer({ capabilities: QQ_CAPS.filter(c => c !== 'MOVE') });
+    seed();
+    for (let run = 0; run < 2; run++) expect((await runTelegramAutoArchive(mgr)).archived).toBe(0);
+    expect(sent('COPY')).toEqual([]);
+    expect(sent('STORE +FLAGS')).toEqual([]);
+    expectNothingExpunged();
+  });
+
+  it('R1 restart: one candidate sweep across two starts with a retained date claim', async () => {
+    let claims = 0;
+    seed({ rows: [], onClaim: () => Number(++claims === 1) });
+    startTelegramAutoArchive(mgr);
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+    vi.clearAllTimers();
+    startTelegramAutoArchive(mgr);
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+    expect(claims).toBe(2);
+    expect(query.mock.calls.filter(([sql]) => sql.includes('SELECT DISTINCT m.account_id'))).toHaveLength(1);
+    expect(await runTelegramAutoArchiveDaily(mgr)).toEqual({ skipped: 'ran today' });
+  });
+
+  it('R1 no archive: another account still moves after 500 skipped rows', async () => {
+    const oldest = Array.from({ length: 500 }, (_, n) => ({ id: 'old-' + n, uid: n + 1, account_id: 'bare', uid_validity: '1' }));
+    seed({ rows: [...oldest, { id: 'm1', uid: oldUid, account_id: qq.id, uid_validity: '1' }] });
+    expect(await runTelegramAutoArchive(mgr)).toEqual({ due: 1, archived: 1, failed: 0, skipped: 0 });
+    expect(sent('UID MOVE')).toEqual([['UID MOVE', [oldUid], 'Archive']]);
+    expectNothingExpunged();
+  });
+
+  it('R1 old reconcile snapshot: does not delete the freshly reinserted row', async () => {
+    const item = { id: 'm1', uid: oldUid, account_id: qq.id, uid_validity: '1', folder: 'INBOX', syncedAt: new Date(0) };
+    seed({ rows: [item], relocateRow: (_sql, params) => {
+      Object.assign(item, { folder: params[3], uid: params[2][0], syncedAt: new Date() });
+      return { rows: [{ is_read: true, relocated_: true }], rowCount: 1 };
+    } });
+    const previous = query.getMockImplementation();
+    let reconcilerWillDelete = false;
+    let didMove = false;
+    query.mockImplementation(async (sql, params) => {
+      if (sql.includes('SELECT DISTINCT m.folder')) return { rows: [{ folder: 'Archive' }] };
+      if (sql.startsWith('SELECT uid FROM messages')) {
+        if (!didMove) {
+          didMove = true;
+          expect((await runTelegramAutoArchive(mgr)).archived).toBe(1);
+        }
+        return { rows: item.syncedAt < params[2] ? [{ uid: item.uid }] : [] };
+      }
+      if (/^DELETE FROM messages/.test(sql) && sql.includes('synced_at')) reconcilerWillDelete = true;
+      return previous(sql, params);
+    });
+    mgr.broadcast = vi.fn();
+    await mgr.reconcileDeletes(qq);
+    expect(didMove).toBe(true);
+    expect(server.folders.Archive.uids).toEqual([5, 6]);
+    expect(reconcilerWillDelete).toBe(false);
+  });
+
+  it('does not relocate into a stale cached destination generation', async () => {
+    const writes = [];
+    seed({ relocateRow: (sql, params) => {
+      writes.push({ sql, params });
+      return { rows: [{ id: 'm1', is_read: true, relocated_: true }], rowCount: 1 };
+    } });
+    const previous = query.getMockImplementation();
+    query.mockImplementation(async (sql, params) => {
+      if (sql.includes('uid_validity FROM folders') && params[1] === 'Archive') return { rows: [{ uid_validity: '1' }] };
+      return previous(sql, params);
+    });
+    server.folders.Archive.uidValidity = 2n;
+    await runTelegramAutoArchive(mgr);
+    expect(sent('UID MOVE')).toEqual([['UID MOVE', [oldUid], 'Archive']]);
+    expect(writes).toHaveLength(0);
   });
 });

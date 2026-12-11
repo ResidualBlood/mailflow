@@ -88,7 +88,9 @@ export async function archiveInboxCopy(imapManager, account, inboxCopy, fromFold
 // counts; any other outcome leaves the row and the counts as they are, for the sync to put right.
 // The row is written back only where it still is (account, INBOX, id and uid): relocateRow, the
 // bulk routes' re-insert and conflict merge, with a fresh synced_at, or for Gmail's All Mail a
-// DELETE.
+// DELETE. The new uid belongs to the archive's UIDVALIDITY in the COPYUID answer; where the
+// archive's rows are of another generation, or either is unknown, that uid can name another
+// message among them, so the INBOX row is only dropped and the archive's sync files the message.
 export async function archiveCheckedInboxCopy(imapManager, account, copy, { archiveFolder, allMail }) {
   const accountId = account.id;
   imapManager._guardMoveUid(accountId, 'INBOX', copy.uid);
@@ -102,15 +104,33 @@ export async function archiveCheckedInboxCopy(imapManager, account, copy, { arch
          RETURNING is_read, account_id, folder, thread_key`, [copy.id, accountId, copy.uid]);
       row = write.rows[0] ?? null;
       if (row) notifyMessageRowsDeleted(account, write.rows, 'INBOX');
-    } else {
+    } else if (await sameGeneration(accountId, archiveFolder, moved.uidValidity)) {
       row = await relocateRow(copy.id, moved.newUid, archiveFolder, { accountId, folder: 'INBOX', uid: copy.uid });
+    } else {
+      const write = await query(
+        `DELETE FROM messages WHERE id = $1 AND account_id = $2 AND folder = 'INBOX' AND uid = $3 RETURNING *`,
+        [copy.id, accountId, copy.uid]);
+      row = write.rows[0] ?? null;
+      if (!row) return { archived: false, reason: 'rowChanged' };
+      rememberDroppedRows(archiveFolder, write.rows);
+      notifyMessageRowsDeleted(account, write.rows, 'INBOX');
+      await adjustFolderCounts(accountId, 'INBOX', -1, row.is_read === false ? -1 : 0);
+      imapManager.syncFolderOnDemand(account, archiveFolder)
+        .catch(err => console.warn(`Archive: sync of ${archiveFolder} after a move into another UIDVALIDITY failed: ${err.message}`));
+      return { archived: true, uidKnown: false };
     }
     if (!row) return { archived: false, reason: 'rowChanged' };
     const unread = row.is_read === false ? 1 : 0;
     await adjustFolderCounts(accountId, 'INBOX', -1, unread ? -1 : 0);
     if (!allMail) await adjustFolderCounts(accountId, archiveFolder, 1, unread);
-    return { archived: true };
+    return { archived: true, uidKnown: true };
   } finally {
     imapManager._unguardMoveUid(accountId, 'INBOX', copy.uid);
   }
+}
+
+async function sameGeneration(accountId, folder, uidValidity) {
+  if (uidValidity == null) return false;
+  const stored = (await query('SELECT uid_validity FROM folders WHERE account_id = $1 AND path = $2', [accountId, folder])).rows[0]?.uid_validity;
+  return stored != null && String(stored) === String(uidValidity);
 }

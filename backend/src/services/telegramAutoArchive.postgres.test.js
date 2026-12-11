@@ -38,7 +38,8 @@ describe.skipIf(!ADMIN_URL)('Telegram auto-archive on PostgreSQL', () => {
   let nextUid = 100;
 
   // The mail engine as the run sees it. moveMessageChecked stands for the checked IMAP move, whose
-  // own checks imapTencentDelete.test.js covers against a fake server; here it names a new uid.
+  // own checks imapTencentDelete.test.js covers against a fake server; here it names a new uid in
+  // the archive's generation 1, which is what the folders rows hold.
   const engine = ({ noMove = [], move } = {}) => {
     const mgr = {
       moves: [],
@@ -48,7 +49,7 @@ describe.skipIf(!ADMIN_URL)('Telegram auto-archive on PostgreSQL', () => {
       supportsMove: vi.fn(async account => !noMove.includes(account.email_address)),
       moveMessageChecked: vi.fn(async (account, uid, from, to, { expectUidValidity }) => {
         mgr.moves.push([account.email_address, Number(uid), from, to, String(expectUidValidity)]);
-        return move ? move(account, Number(uid)) : { newUid: 900 + Number(uid) };
+        return move ? move(account, Number(uid)) : { newUid: 900 + Number(uid), uidValidity: 1n };
       }),
     };
     // The unchecked move the first version used, so its runs meet the same server.
@@ -201,7 +202,7 @@ describe.skipIf(!ADMIN_URL)('Telegram auto-archive on PostgreSQL', () => {
         await h.pool.query('UPDATE messages SET is_read = false WHERE id = $1', [unreadLater.id]);
         await h.pool.query('UPDATE telegram_destinations SET archive_after_days = NULL WHERE id = $1', [dests.bills]);
         await h.pool.query("UPDATE folders SET uid_validity = 2 WHERE account_id = $1 AND path = 'INBOX'", [accounts.qq.id]);
-        return { newUid: 900 + uid };
+        return { newUid: 900 + uid, uidValidity: 1n };
       },
     });
     expect(await runTelegramAutoArchive(mgr)).toMatchObject({ due: 5, archived: 1, skipped: 4 });
@@ -228,7 +229,7 @@ describe.skipIf(!ADMIN_URL)('Telegram auto-archive on PostgreSQL', () => {
     // A sync rebuilt INBOX while the move ran, and the row now has another uid.
     const mgr = engine({ move: async (account, uid) => {
       await h.pool.query('UPDATE messages SET uid = 5000 WHERE id = $1', [m.id]);
-      return { newUid: 900 + uid };
+      return { newUid: 900 + uid, uidValidity: 1n };
     } });
     expect(await runTelegramAutoArchive(mgr)).toMatchObject({ archived: 0, skipped: 1 });
     expect(await rowsOf(m)).toEqual([expect.objectContaining({ folder: 'INBOX', uid: 5000 })]);
@@ -314,5 +315,42 @@ describe.skipIf(!ADMIN_URL)('Telegram auto-archive on PostgreSQL', () => {
     const rows = (await h.pool.query('SELECT destination_id, delivered_at FROM telegram_pushes WHERE message_id = $1', [m.id])).rows;
     expect(rows).toEqual([{ destination_id: dests.ads, delivered_at: expect.any(Date) }]);
     expect(Date.now() - rows[0].delivered_at.getTime()).toBeLessThan(60_000);
+  });
+
+  it('drops the INBOX row when the archive\'s rows are of another generation than COPYUID named, for its sync to file the message', async () => {
+    const m = await message(accounts.work, [[dests.ads, 8]]);
+    await h.pool.query("UPDATE messages SET spam_user_override = 'ham' WHERE id = $1", [m.id]);
+    await h.pool.query("INSERT INTO messages (account_id, uid, folder, subject, spam_user_override) VALUES ($1, $2, 'Archive', 'old occupant', 'spam')", [accounts.work.id, 900 + m.uid]);
+    const mgr = engine({ move: (_account, uid) => ({ newUid: 900 + uid, uidValidity: 2n }) });
+    expect(await runTelegramAutoArchive(mgr)).toMatchObject({ archived: 1, failed: 0 });
+    expect(await folderOf(m)).toBe(null);
+    expect((await h.pool.query("SELECT subject, spam_user_override FROM messages WHERE account_id = $1 AND folder = 'Archive'", [accounts.work.id])).rows)
+      .toEqual([{ subject: 'old occupant', spam_user_override: 'spam' }]);
+    expect(await countsOf(accounts.work, 'INBOX')).toEqual({ total_count: 9, unread_count: 0 });
+    expect(await countsOf(accounts.work, 'Archive')).toEqual({ total_count: 10, unread_count: 0 });
+    expect(mgr.syncFolderOnDemand).toHaveBeenCalledWith(expect.objectContaining({ id: accounts.work.id }), 'Archive');
+    expect(mgr.moves).toHaveLength(1);
+  });
+
+  // Moved from the second independent review (review-auto-archive.md, round two, A), unchanged.
+  it('independent round two: retains a stale destination row without merging data from a different generation', async () => {
+    const source = await message(accounts.qq, [[dests.ads, 8]]);
+    await h.pool.query("UPDATE messages SET spam_user_override = 'ham' WHERE id = $1", [source.id]);
+    await h.pool.query("INSERT INTO messages (account_id, uid, folder, subject, spam_user_override) VALUES ($1, $2, 'Archive', 'old occupant', 'spam')", [accounts.qq.id, 900 + source.uid]);
+    const result = await runTelegramAutoArchive(engine({
+      move: (_account, uid) => ({ newUid: 900 + uid, uidValidity: 2n }),
+    }));
+    const { rows } = await h.pool.query("SELECT subject, spam_user_override FROM messages WHERE account_id = $1 AND folder = 'Archive' AND uid = $2", [accounts.qq.id, 900 + source.uid]);
+    expect(rows, JSON.stringify(result)).toEqual([{ subject: 'old occupant', spam_user_override: 'spam' }]);
+  });
+
+  it('independent round two: atomically claims the day across two concurrent callers', async () => {
+    await h.pool.query('DELETE FROM kv_store WHERE key = $1', [LAST_RUN_KEY]);
+    const first = engine();
+    const second = engine();
+    const item = await message(accounts.qq, [[dests.ads, 8]]);
+    const outcomes = await Promise.all([runTelegramAutoArchiveDaily(first), runTelegramAutoArchiveDaily(second)]);
+    expect(outcomes).toEqual(expect.arrayContaining([{ skipped: 'ran today' }, expect.objectContaining({ archived: 1 })]));
+    expect([...first.moves, ...second.moves]).toEqual([[accounts.qq.email_address, item.uid, 'INBOX', 'Archive', '1']]);
   });
 });

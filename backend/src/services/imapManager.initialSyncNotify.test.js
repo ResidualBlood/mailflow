@@ -2,7 +2,7 @@
 // Telegram push (which could also mark it read on the server), no Web Push, no webhook. The
 // boundary is the UIDNEXT that first sync saw, stored in the folders row before any mail is
 // written, so it holds across a failed first sync and a restart, and mail that arrives while the
-// first sync runs is announced. Folders synced before the boundary existed hold 0.
+// first sync runs is announced. Folders that existed before the boundary hold 0 for good.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('imapflow', () => ({ ImapFlow: vi.fn() }));
@@ -20,6 +20,10 @@ vi.mock('./spamPipeline.js', () => ({ classifyAndTagMessage: vi.fn(async () => (
 vi.mock('./mailAccess.js', () => ({ getAccountAddresses: vi.fn(async () => []) }));
 vi.mock('./telegram.js', () => ({ notifyTelegram: vi.fn(async () => {}), notifyTelegramJunk: vi.fn(async () => {}) }));
 vi.mock('./webhooks.js', () => ({ notifyWebhook: vi.fn(async () => {}) }));
+vi.mock('./inboxRules.js', async importOriginal => ({
+  ...(await importOriginal()),
+  applyInboxRules: vi.fn(async messages => ({ remaining: messages, mutedIds: new Set(), notifyMessages: [] })),
+}));
 
 import { ImapManager } from './imapManager.js';
 import { query } from './db.js';
@@ -27,21 +31,22 @@ import { parseMessage } from './messageParser.js';
 import { notifyTelegram } from './telegram.js';
 import { notifyWebhook } from './webhooks.js';
 import { sendPushToUser } from './pushNotifications.js';
+import { applyInboxRules } from './inboxRules.js';
 
 const outlook = { id: 'acct-new', user_id: 'u1', name: 'Outlook', imap_host: 'outlook.office365.com', email_address: 'me@example.test', folder_mappings: {} };
 const qq = { ...outlook, id: 'acct-qq', name: 'QQ', imap_host: 'imap.qq.com' };
 
 // One INBOX on the server, its cached rows and its folders row. A new account's folder has no
-// boundary; one synced before migration 0086 has boundary 0 in its UIDVALIDITY. The folders
-// statements are played the way their SQL reads: the boundary is set when there is none or it
-// belongs to another UIDVALIDITY, and kept otherwise.
+// boundary; one that existed before migration 0086 has boundary 0. The folders statements are
+// played the way their SQL reads: the boundary is set when there is none, or when it is above 0
+// and belongs to another UIDVALIDITY, and kept otherwise.
 function arrange({ serverUids, cachedUids = [], read = [], validity = 7, folderRow = { uidValidity: null, boundary: null, boundaryValidity: null } }) {
   const cached = new Set(cachedUids);
   const server = { uids: [...serverUids], uidNext: Math.max(0, ...serverUids) + 1, validity, failAfter: null, onCount: null };
   const row = { ...folderRow };
   const recordBoundary = (uidNext, uidValidity) => {
     const v = uidValidity == null ? null : String(uidValidity);
-    if (row.boundary === null || row.boundaryValidity !== v) {
+    if (row.boundary === null || (row.boundary > 0 && row.boundaryValidity !== v)) {
       row.boundary = uidNext ?? null;
       row.boundaryValidity = v;
     }
@@ -121,8 +126,8 @@ function arrange({ serverUids, cachedUids = [], read = [], validity = 7, folderR
   return { mgr: manager(), manager, client, server, cached, row, arrive, arriveDuringSync };
 }
 
-// A folder MailFlow synced before migration 0086, which gave it boundary 0.
-const migrated = (uidValidity = '7') => ({ uidValidity, boundary: 0, boundaryValidity: uidValidity });
+// A folder that existed before migration 0086, which gave it boundary 0 and no boundary UIDVALIDITY.
+const migrated = (uidValidity = '7') => ({ uidValidity, boundary: 0, boundaryValidity: null });
 
 const pushedUids = () => notifyTelegram.mock.calls.map(([arg]) => arg.alertMessages.map(m => m.uid));
 
@@ -189,7 +194,8 @@ describe('first sync of a new account', () => {
 
 describe('a new UIDVALIDITY', () => {
   it('takes a new boundary, and pushes the mail that arrives while its first sync runs', async () => {
-    const { mgr, client, arriveDuringSync, row } = arrange({ serverUids: [11, 12], cachedUids: [1, 2], folderRow: migrated('6') });
+    const { mgr, client, arriveDuringSync, row } = arrange({ serverUids: [11, 12], cachedUids: [1, 2],
+      folderRow: { uidValidity: '6', boundary: 3, boundaryValidity: '6' } });
     arriveDuringSync(13);
     await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
     await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
@@ -212,10 +218,35 @@ describe('an account MailFlow already knew before the boundary existed', () => {
     expect(pushedUids()).toEqual([[40, 41]]);
   });
 
+  it.each([['7', 'the same'], [null, 'no'], ['6', 'another']])(
+    'after the upgrade pushes mail that reached an empty INBOX meanwhile, whose stored UIDVALIDITY was %s (%s)', async uidValidity => {
+      const { mgr, client, row } = arrange({ serverUids: [40], folderRow: migrated(uidValidity) });
+      await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
+      await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
+      expect(pushedUids()).toEqual([[40]]);
+      expect(row.boundary).toBe(0);
+    });
+
   it('still pushes unread mail a later scan fills in below the highest UID held', async () => {
     const { mgr, client } = arrange({ serverUids: [11, 12, 13], cachedUids: [11, 13], folderRow: migrated() });
     await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
     expect(pushedUids()).toEqual([[12]]);
+  });
+});
+
+describe('inbox rules that move mail and notify', () => {
+  it('push the mail that arrived, by its Inbox UID, with where the rule filed it', async () => {
+    // Old 11 and new 13 both go to Archive, as UIDs 100 and 2, and both are marked for an alert.
+    applyInboxRules.mockImplementationOnce(async messages => {
+      const moved = messages.filter(m => m.uid === 11 || m.uid === 13);
+      for (const m of moved) Object.assign(m, { folder: 'Archive', uid: m.uid === 11 ? 100 : 2 });
+      return { remaining: messages.filter(m => m.folder === 'INBOX'), mutedIds: new Set(), notifyMessages: moved };
+    });
+    const { mgr, client, arriveDuringSync } = arrange({ serverUids: [11, 12] });
+    arriveDuringSync(13);
+    await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
+    expect(pushedUids()).toEqual([[2]]);
+    expect(notifyTelegram.mock.calls[0][0].alertMessages[0]).toMatchObject({ id: 'row-13', folder: 'Archive', uid: 2 });
   });
 });
 

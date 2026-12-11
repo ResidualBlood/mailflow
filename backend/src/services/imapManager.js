@@ -2182,10 +2182,11 @@ function noteSyncedUidNext(mgr, account, folder, uidValidity, uidNext) {
 }
 
 // SET clauses for a folder's arrival boundary: the UIDNEXT its first sync in the current UID epoch
-// saw at SELECT. Kept once set, replaced in a new epoch. Folders synced before the column existed
-// hold 0 (migration 0086), so all their mail counts as it did.
+// saw at SELECT. Kept once set, replaced in a new epoch. Folders that existed before the column
+// hold 0 (migration 0086) for good, in every epoch, so all their mail counts as it did.
 const setArrivalBoundary = (uidNext, validity) => {
-  const reset = `folders.arrival_uid_next IS NULL OR folders.arrival_uid_validity IS DISTINCT FROM ${validity}::bigint`;
+  const reset = `folders.arrival_uid_next IS NULL
+    OR (folders.arrival_uid_next > 0 AND folders.arrival_uid_validity IS DISTINCT FROM ${validity}::bigint)`;
   return `arrival_uid_next = CASE WHEN ${reset} THEN ${uidNext}::bigint ELSE folders.arrival_uid_next END,
     arrival_uid_validity = CASE WHEN ${reset} THEN ${validity}::bigint ELSE folders.arrival_uid_validity END`;
 };
@@ -5350,6 +5351,9 @@ export class ImapManager {
         const spamVerdicts = new Map();
 
         let newMessages = [];
+        // Ids of the new INBOX mail at or above the arrival boundary, judged by its INBOX UID
+        // before the inbox rules can move it and rewrite its uid and folder.
+        const pushableIds = new Set();
         let insertedCount = 0;
         let broadcastedNewMessages = false;
 
@@ -5529,6 +5533,7 @@ export class ImapManager {
               const arrival = !preexisting(parsed.uid) && parsed.uid > arrivalFloor && !parsed.isRead && deliveredRecently(msg);
               if (!parsed.isRead) {
                 newMessages.push({ ...parsed, id: result.rows[0].id, accountId: account.id, folder });
+                if (!preexisting(parsed.uid)) pushableIds.add(result.rows[0].id);
                 if (arrival && folder !== 'INBOX') otherArrivals.push(newMessages[newMessages.length - 1]);
               }
               const verdict = this.maybeClassifyNewMessage(account, result.rows[0].id, parsed, { notifySpam: arrival && folder === 'INBOX' });
@@ -5811,7 +5816,7 @@ export class ImapManager {
           // there before the folder's first sync: a push would also mark it read on the server
           // (markReadAfterPush).
           // Fire-and-forget: push errors are non-fatal.
-          const pushMessages = folder === 'INBOX' ? alertMessages.filter(m => !preexisting(m.uid)) : [];
+          const pushMessages = folder === 'INBOX' ? alertMessages.filter(m => pushableIds.has(m.id)) : [];
           if (pushMessages.length > 0) {
             notifyNewMail({ userId: account.user_id, accountName: account.name, alertMessages: pushMessages,
               alertCount: pushMessages.length, spamVerdicts });

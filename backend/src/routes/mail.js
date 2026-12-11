@@ -1305,6 +1305,9 @@ router.post('/folders/delete', async (req, res) => {
   const { accountId, path } = req.body;
   if (!accountId || !path) return res.status(400).json({ error: 'accountId and path required' });
   if (!isValidFolderName(path)) return res.status(400).json({ error: 'Invalid folder path' });
+  // The library CLOSEs a selected mailbox before DELETE, which expunges INBOX on a server that
+  // never should be (Tencent) even when the DELETE itself is refused.
+  if (path.toUpperCase() === 'INBOX') return res.status(400).json({ error: 'INBOX cannot be deleted' });
   const account = await findOwnedAccount(req.session.userId, accountId);
   if (!account) return res.status(404).json({ error: 'Account not found' });
 

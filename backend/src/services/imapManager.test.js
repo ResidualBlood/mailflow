@@ -3798,7 +3798,7 @@ describe('syncMessages — empty mailbox still stamps last_sync', () => {
     const stamp = query.mock.calls.findIndex(([sql]) => sql.includes('uid_validity=COALESCE'));
     expect(purge).toBeGreaterThanOrEqual(0);
     expect(stamp).toBeGreaterThan(purge);
-    expect(query.mock.calls[stamp][1]).toEqual([account.id, 'INBOX', 8]);
+    expect(query.mock.calls[stamp][1]).toEqual([account.id, 'INBOX', 8, null]);
   });
 
   it('still releases the mailbox lock on the empty path', async () => {

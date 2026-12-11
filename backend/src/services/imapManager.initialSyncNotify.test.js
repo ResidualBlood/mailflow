@@ -1,7 +1,8 @@
-// The first sync of a new account's INBOX takes in mail that was already there. None of it is
-// announced: no Telegram push (which could also mark it read on the server), no Web Push, no
-// webhook. Mail that arrives after that sync is, and so is mail that arrived while MailFlow was
-// down, once it knows where the account's INBOX stood.
+// Mail already in INBOX when MailFlow first syncs it is taken in without being announced: no
+// Telegram push (which could also mark it read on the server), no Web Push, no webhook. The
+// boundary is the UIDNEXT that first sync saw, stored in the folders row before any mail is
+// written, so it holds across a failed first sync and a restart, and mail that arrives while the
+// first sync runs is announced. Folders synced before the boundary existed hold 0.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('imapflow', () => ({ ImapFlow: vi.fn() }));
@@ -30,18 +31,36 @@ import { sendPushToUser } from './pushNotifications.js';
 const outlook = { id: 'acct-new', user_id: 'u1', name: 'Outlook', imap_host: 'outlook.office365.com', email_address: 'me@example.test', folder_mappings: {} };
 const qq = { ...outlook, id: 'acct-qq', name: 'QQ', imap_host: 'imap.qq.com' };
 
-// One INBOX on the server and its cached rows. `checkpoint` is the UIDNEXT a verified reconcile
-// stored in the folders row (status_synced_uid_next), in UIDVALIDITY 7.
-function arrange({ serverUids, cachedUids = [], read = [], checkpoint = null }) {
+// One INBOX on the server, its cached rows and its folders row. A new account's folder has no
+// boundary; one synced before migration 0086 has boundary 0 in its UIDVALIDITY. The folders
+// statements are played the way their SQL reads: the boundary is set when there is none or it
+// belongs to another UIDVALIDITY, and kept otherwise.
+function arrange({ serverUids, cachedUids = [], read = [], validity = 7, folderRow = { uidValidity: null, boundary: null, boundaryValidity: null } }) {
   const cached = new Set(cachedUids);
-  const server = { uids: [...serverUids] };
+  const server = { uids: [...serverUids], uidNext: Math.max(0, ...serverUids) + 1, validity, failAfter: null, onCount: null };
+  const row = { ...folderRow };
+  const recordBoundary = (uidNext, uidValidity) => {
+    const v = uidValidity == null ? null : String(uidValidity);
+    if (row.boundary === null || row.boundaryValidity !== v) {
+      row.boundary = uidNext ?? null;
+      row.boundaryValidity = v;
+    }
+    if (v !== null) row.uidValidity = v;
+  };
   query.mockImplementation(async (sql, params) => {
-    if (sql.includes('SELECT uid_validity, highest_modseq')) return { rows: [{ uid_validity: '7', highest_modseq: null }] };
+    if (sql.includes('SELECT uid_validity, highest_modseq')) return { rows: row.uidValidity === null ? [] : [{ uid_validity: row.uidValidity, highest_modseq: null }] };
+    if (sql.includes('DELETE FROM messages')) { cached.clear(); return { rows: [], rowCount: 0 }; }
+    if (sql.includes('SET total_count=0')) { recordBoundary(params[3], params[2]); return { rows: [], rowCount: 1 }; }
     if (sql.includes('INSERT INTO folders')) {
-      return { rows: [{ status_synced_uid_next: checkpoint, status_synced_uid_validity: checkpoint ? '7' : null }] };
+      recordBoundary(params[5], params[4]);
+      return { rows: [{ arrival_uid_next: row.boundary }] };
     }
     if (sql.includes('COALESCE(MAX(uid), 0)')) return { rows: [{ max_uid: cached.size ? Math.max(...cached) : 0 }] };
-    if (sql.includes('COUNT(*) FILTER')) return { rows: [{ n: 0 }] };
+    if (sql.includes('COUNT(*) FILTER')) {
+      server.onCount?.();
+      server.onCount = null;
+      return { rows: [{ n: 0 }] };
+    }
     if (sql.includes('AND uid = ANY')) return { rows: params[2].filter(u => cached.has(u)).map(uid => ({ uid })) };
     if (sql.includes('ON CONFLICT (account_id, uid, folder)')) {
       const isNew = !cached.has(params[1]);
@@ -68,7 +87,7 @@ function arrange({ serverUids, cachedUids = [], read = [], checkpoint = null }) 
   };
   const client = {
     get mailbox() {
-      return { path: 'INBOX', exists: server.uids.length, uidValidity: 7n, uidNext: Math.max(0, ...server.uids) + 1, highestModseq: null };
+      return { path: 'INBOX', exists: server.uids.length, uidValidity: BigInt(server.validity), uidNext: server.uidNext, highestModseq: null };
     },
     noop: vi.fn(async () => true),
     getMailboxLock: vi.fn(async () => ({ release: vi.fn() })),
@@ -78,19 +97,32 @@ function arrange({ serverUids, cachedUids = [], read = [], checkpoint = null }) 
       return opts?.uid ? hits : hits.map(u => server.uids.indexOf(u) + 1);
     }),
     fetch: vi.fn((range, q, opts) => (async function* () {
-      for (const uid of opts?.uid ? byUid(range) : bySeq(range)) yield { uid, flags: new Set(), internalDate: new Date() };
+      let fetched = 0;
+      for (const uid of opts?.uid ? byUid(range) : bySeq(range)) {
+        if (fetched++ === server.failAfter) throw new Error('connection dropped mid-fetch');
+        yield { uid, flags: new Set(), internalDate: new Date() };
+      }
     })()),
     messageDelete: vi.fn(),
     messageFlagsAdd: vi.fn(),
     mailboxClose: vi.fn(),
   };
-  const mgr = new ImapManager({ clients: new Set() });
-  mgr.backfillMessages = vi.fn().mockResolvedValue();
-  mgr.broadcast = vi.fn();
-  mgr.prefetchNewMessageBodies = vi.fn(async () => {});
-  mgr.markReadAfterPush = vi.fn(async () => {});
-  return { mgr, client, server };
+  const manager = () => {
+    const mgr = new ImapManager({ clients: new Set() });
+    mgr.backfillMessages = vi.fn().mockResolvedValue();
+    mgr.broadcast = vi.fn();
+    mgr.prefetchNewMessageBodies = vi.fn(async () => {});
+    mgr.markReadAfterPush = vi.fn(async () => {});
+    return mgr;
+  };
+  // Mail delivered after the sync's SELECT, before its fetch.
+  const arriveDuringSync = uid => { server.onCount = () => { server.uids.push(uid); server.uidNext = uid + 1; }; };
+  const arrive = uid => { server.uids.push(uid); server.uidNext = uid + 1; };
+  return { mgr: manager(), manager, client, server, cached, row, arrive, arriveDuringSync };
 }
+
+// A folder MailFlow synced before migration 0086, which gave it boundary 0.
+const migrated = (uidValidity = '7') => ({ uidValidity, boundary: 0, boundaryValidity: uidValidity });
 
 const pushedUids = () => notifyTelegram.mock.calls.map(([arg]) => arg.alertMessages.map(m => m.uid));
 
@@ -108,45 +140,91 @@ describe('first sync of a new account', () => {
     expect(mgr.markReadAfterPush).not.toHaveBeenCalled();
   });
 
-  it('pushes the mail that arrives after it', async () => {
-    const { mgr, client, server } = arrange({ serverUids: [11, 12, 13] });
+  it('records the boundary before it writes any mail', async () => {
+    const { mgr, client } = arrange({ serverUids: [11, 12] });
     await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
-    server.uids.push(14);
+    const sqls = query.mock.calls.map(([sql]) => sql);
+    const boundary = sqls.findIndex(sql => sql.includes('INSERT INTO folders'));
+    expect(sqls[boundary]).toMatch(/arrival_uid_next/);
+    expect(query.mock.calls[boundary][1]).toEqual(['acct-new', 'INBOX', 0, 0, 7, 13]);
+    expect(boundary).toBeLessThan(sqls.findIndex(sql => sql.includes('ON CONFLICT (account_id, uid, folder)')));
+  });
+
+  it('pushes the mail that arrives after it', async () => {
+    const { mgr, client, arrive } = arrange({ serverUids: [11, 12, 13] });
+    await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
+    arrive(14);
     await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
     expect(pushedUids()).toEqual([[14]]);
     expect(notifyTelegram.mock.calls[0][0].alertMessages[0]).toMatchObject({ id: 'row-14', folder: 'INBOX', accountId: 'acct-new' });
   });
 
-  it('pushes nothing of a first sync whose INBOX was empty, then the first mail to reach it', async () => {
-    const { mgr, client, server } = arrange({ serverUids: [] });
+  it('pushes the mail that arrives while it runs, and none of what was there', async () => {
+    const { mgr, client, arriveDuringSync } = arrange({ serverUids: [11, 12] });
+    arriveDuringSync(13);
     await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
-    server.uids.push(1);
     await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
+    expect(pushedUids()).toEqual([[13]]);
+  });
+
+  it('pushes none of the mail that was there when a first sync that failed halfway is retried', async () => {
+    const { mgr, client, server, cached } = arrange({ serverUids: [11, 12, 13] });
+    server.failAfter = 1;
+    await expect(mgr.syncMessages(outlook, client, 'INBOX', 20, false, true)).rejects.toThrow(/dropped/);
+    expect([...cached]).toEqual([11]);
+    server.failAfter = null;
+    await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
+    expect([...cached].sort()).toEqual([11, 12, 13]);
+    expect(notifyTelegram).not.toHaveBeenCalled();
+  });
+
+  it('keeps the boundary of a first sync that found INBOX empty across a restart', async () => {
+    const { mgr, manager, client, arrive } = arrange({ serverUids: [] });
+    await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
+    arrive(1);
+    await manager().syncMessages(outlook, client, 'INBOX', 20, false, true);
     expect(pushedUids()).toEqual([[1]]);
   });
 });
 
-describe('an account MailFlow already knows, after a restart or reconnect', () => {
-  it('pushes the mail that arrived meanwhile, and none of it twice', async () => {
-    const { mgr, client } = arrange({ serverUids: [11, 12, 13, 14, 15], cachedUids: [11, 12, 13] });
+describe('a new UIDVALIDITY', () => {
+  it('takes a new boundary, and pushes the mail that arrives while its first sync runs', async () => {
+    const { mgr, client, arriveDuringSync, row } = arrange({ serverUids: [11, 12], cachedUids: [1, 2], folderRow: migrated('6') });
+    arriveDuringSync(13);
+    await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
+    await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
+    expect(row).toMatchObject({ boundary: 13, boundaryValidity: '7' });
+    expect(pushedUids()).toEqual([[13]]);
+  });
+});
+
+describe('an account MailFlow already knew before the boundary existed', () => {
+  it('after a restart pushes the mail that arrived meanwhile, and none of it twice', async () => {
+    const { mgr, client } = arrange({ serverUids: [11, 12, 13, 14, 15], cachedUids: [11, 12, 13], folderRow: migrated() });
     await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
     await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
     expect(pushedUids()).toEqual([[14, 15]]);
   });
 
-  it('pushes the mail that reached an INBOX left empty, from the UIDNEXT its last reconcile stored', async () => {
-    const { mgr, client } = arrange({ serverUids: [40, 41], checkpoint: 40 });
+  it('after a restart pushes the mail that reached an INBOX left empty', async () => {
+    const { mgr, client } = arrange({ serverUids: [40, 41], folderRow: migrated() });
     await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
     expect(pushedUids()).toEqual([[40, 41]]);
+  });
+
+  it('still pushes unread mail a later scan fills in below the highest UID held', async () => {
+    const { mgr, client } = arrange({ serverUids: [11, 12, 13], cachedUids: [11, 13], folderRow: migrated() });
+    await mgr.syncMessages(outlook, client, 'INBOX', 20, false, true);
+    expect(pushedUids()).toEqual([[12]]);
   });
 });
 
 describe('Tencent, new mail fetched by sequence number', () => {
   it('pushes nothing on the first sync, then the mail that arrives, without EXPUNGE or CLOSE', async () => {
-    const { mgr, client, server } = arrange({ serverUids: [101, 102, 103] });
+    const { mgr, client, arrive } = arrange({ serverUids: [101, 102, 103] });
     await mgr.syncMessages(qq, client, 'INBOX', 20, false, true);
     expect(notifyTelegram).not.toHaveBeenCalled();
-    server.uids.push(104);
+    arrive(104);
     await mgr.syncMessages(qq, client, 'INBOX', 20, false, true);
     expect(client.search).toHaveBeenCalledWith({ uid: '104:*' });
     expect(pushedUids()).toEqual([[104]]);
@@ -155,7 +233,7 @@ describe('Tencent, new mail fetched by sequence number', () => {
   });
 
   it('after a restart pushes the mail that arrived meanwhile', async () => {
-    const { mgr, client } = arrange({ serverUids: [101, 102, 103, 104], cachedUids: [101, 102] });
+    const { mgr, client } = arrange({ serverUids: [101, 102, 103, 104], cachedUids: [101, 102], folderRow: migrated() });
     await mgr.syncMessages(qq, client, 'INBOX', 20, false, true);
     expect(pushedUids()).toEqual([[103, 104]]);
     expect(client.messageDelete).not.toHaveBeenCalled();

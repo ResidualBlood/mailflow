@@ -28,12 +28,17 @@ import { clearCarries, rememberDroppedRows } from './movedRowCarry.js';
 const account = { id: 'acct-junk', user_id: 'u1', name: 'Gmail', imap_host: 'imap.gmail.com', email_address: 'me@example.test', antispam_enabled: true, folder_mappings: {} };
 
 // A server folder (UIDs on the server, UIDs already cached) and the folders table saying which
-// path is flagged \Junk.
+// path is flagged \Junk. A folder with cached mail was synced before its arrival boundary existed
+// (boundary 0); an empty one is new, and its first sync sets the boundary.
 function arrange({ folder = 'Junk', serverUids, cachedUids, junkPath = 'Junk', uidNext, read = [] }) {
   const cached = new Set(cachedUids);
   const server = { uids: [...serverUids], uidNext };
+  let boundary = cachedUids.length ? 0 : null;
+  const recordBoundary = next => { if (boundary === null) boundary = next; };
   query.mockImplementation(async (sql, params) => {
     if (sql.includes('SELECT uid_validity, highest_modseq')) return { rows: [{ uid_validity: '7', highest_modseq: null }] };
+    if (sql.includes('SET total_count=0')) { recordBoundary(params[3]); return { rows: [], rowCount: 1 }; }
+    if (sql.includes('INSERT INTO folders')) { recordBoundary(params[5]); return { rows: [{ arrival_uid_next: boundary }] }; }
     if (sql.includes('COALESCE(MAX(uid), 0)')) return { rows: [{ max_uid: cached.size ? Math.max(...cached) : 0 }] };
     if (sql.includes('COUNT(*) FILTER')) return { rows: [{ n: 0 }] };
     if (sql.includes('AND uid = ANY')) return { rows: params[2].filter(u => cached.has(u)).map(uid => ({ uid })) };

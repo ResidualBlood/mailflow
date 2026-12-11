@@ -56,9 +56,30 @@ it('maps test delivery outcomes to status codes', async () => {
   expect((await request(`/destinations/${ID}/test`, { method: 'POST' })).status).toBe(200);
   expect(sendTelegramAlert).toHaveBeenCalledWith('u1', 'MailFlow test notification', ID);
   sendTelegramAlert.mockResolvedValueOnce({ skipped: 'disabled' });
-  let res = await request(`/destinations/${ID}/test`, { method: 'POST' });
+  let res = await request(`/destinations/${ID}/test`, { method: 'POST', headers: { 'x-user': 'u2' } });
   expect([res.status, await res.json()]).toEqual([403, { error: 'Telegram notifications are disabled' }]);
   sendTelegramAlert.mockResolvedValueOnce({ id: ID, error: 'Telegram returned HTTP 400: Bad Request: chat not found', sent: [] });
-  res = await request(`/destinations/${ID}/test`, { method: 'POST' });
+  res = await request(`/destinations/${ID}/test`, { method: 'POST', headers: { 'x-user': 'u3' } });
   expect([res.status, await res.json()]).toEqual([502, { error: 'Telegram returned HTTP 400: Bad Request: chat not found' }]);
+});
+it('lets each user test a destination once every 10 seconds', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    sendTelegramAlert.mockResolvedValue({ id: ID, sent: [{ message_id: 5 }] });
+    const OTHER = '00000000-0000-4000-8000-000000000003';
+    expect((await request(`/destinations/${OTHER}/test`, { method: 'POST', headers: { 'x-user': 'u9' } })).status).toBe(200);
+    const res = await request(`/destinations/${OTHER}/test`, { method: 'POST', headers: { 'x-user': 'u9' } });
+    expect([res.status, await res.json()]).toEqual([429, { error: 'Wait a few seconds before sending another test' }]);
+    expect((await request(`/destinations/${OTHER}/test`, { method: 'POST', headers: { 'x-user': 'u8' } })).status).toBe(200);
+    expect(sendTelegramAlert).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(Date.now() + 10_000);
+    expect((await request(`/destinations/${OTHER}/test`, { method: 'POST', headers: { 'x-user': 'u9' } })).status).toBe(200);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('refuses to delete a destination inbox rules still use', async () => {
+  deleteDestination.mockRejectedValueOnce(Object.assign(new Error('Telegram destination is used by inbox rules: VIP'), { status: 409 }));
+  const res = await request(`/destinations/${ID}`, { method: 'DELETE' });
+  expect([res.status, await res.json()]).toEqual([409, { error: 'Telegram destination is used by inbox rules: VIP' }]);
 });

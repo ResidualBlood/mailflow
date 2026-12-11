@@ -24,6 +24,8 @@ describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('Telegram destinations 
     database = new pg.Pool({ connectionString: process.env.MAILFLOW_TEST_DATABASE_URL, options: `-c search_path=${schema},public` });
     await database.query(`CREATE SCHEMA ${schema}`);
     await database.query("CREATE TABLE users (id uuid PRIMARY KEY, preferences jsonb DEFAULT '{}'::jsonb)");
+    await database.query(`CREATE TABLE inbox_rules (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, name text NOT NULL,
+      actions jsonb NOT NULL DEFAULT '[]'::jsonb, priority integer NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT NOW())`);
     await database.query(await migration('0082_notification_telegram.sql'));
     for (const id of Object.values(users)) await database.query('INSERT INTO users (id) VALUES ($1)', [id]);
     await database.query(`INSERT INTO notification_telegram (user_id, enabled, bot_token, chat_id, failures, last_error) VALUES
@@ -96,6 +98,10 @@ describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('Telegram destinations 
     expect((await getTelegram(users.fresh)).destinations.map(d => [d.name, d.isDefault, d.batchLimit, d.threadId])).toEqual([['Research', true, 3, 15], ['Main', false, 5, null]]);
     expect((await updateDestination(users.fresh, second.id, { threadId: null })).threadId).toBeNull();
     await expect(deleteDestination(users.fresh, second.id)).rejects.toMatchObject({ status: 400 });
+    await database.query(`INSERT INTO inbox_rules (user_id, name, actions) VALUES ($1, 'Broker research', $2), ($1, 'Other', $3)`,
+      [users.fresh, JSON.stringify([{ type: 'move', value: 'X' }, { type: 'notify', destinationId: first.id, label: 'VIP' }]), JSON.stringify([{ type: 'notify' }])]);
+    await expect(deleteDestination(users.fresh, first.id)).rejects.toMatchObject({ status: 409, message: 'Telegram destination is used by inbox rules: Broker research' });
+    await database.query('DELETE FROM inbox_rules WHERE user_id = $1', [users.fresh]);
     await deleteDestination(users.fresh, first.id);
     await deleteDestination(users.fresh, second.id);
     expect(await rows(users.fresh)).toEqual([]);

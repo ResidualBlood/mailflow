@@ -74,6 +74,10 @@ function normalizeExtraHeaders(value) {
     }));
 }
 
+// The ChatGPT subscription endpoint takes no output limit, so its text is cut at this many
+// characters per token instead: low enough that CJK text stays near the limit as well.
+export const CHARS_PER_TOKEN = 2;
+
 export const AUTO_SUMMARY_DEFAULTS = Object.freeze({ maxTokens: 2048, timeoutSeconds: 60 });
 export const AUTO_SUMMARY_LIMITS = Object.freeze({ maxTokens: [64, 16_384], timeoutSeconds: [5, 300] });
 
@@ -476,6 +480,39 @@ export function createAiProvider({
     }
   }
 
+  // Like completeText, held to options.maxTokens on both providers: { text, truncated }.
+  async function completeTextLimited(messages, { maxTokens, signal, ...options } = {}) {
+    const config = await requireSelectedConfig();
+    if (config.provider === AI_PROVIDER_API_KEY) {
+      return { text: await completeApiKey(config, messages, { ...options, signal, maxTokens }), truncated: false };
+    }
+    const maxChars = Number.isFinite(maxTokens) ? Math.max(1, Math.floor(maxTokens * CHARS_PER_TOKEN)) : Infinity;
+    for (let forceRefresh = false; ; forceRefresh = true) {
+      const credentials = forceRefresh ? await getCodexAccessFn({ forceRefresh: true }) : await getCodexAccessFn();
+      const controller = new AbortController();
+      const stop = () => controller.abort(signal.reason);
+      if (signal?.aborted) stop();
+      signal?.addEventListener('abort', stop, { once: true });
+      let text = '';
+      try {
+        for await (const delta of streamCodexResponsesFn(codexRequest(config, messages, { signal: controller.signal }, credentials))) {
+          text += delta;
+          if (text.length > maxChars) {
+            controller.abort(new Error('Output limit reached'));
+            let end = maxChars;
+            if (/[\uD800-\uDBFF]/.test(text[end - 1] || '')) end -= 1;
+            return { text: text.slice(0, end), truncated: true };
+          }
+        }
+        return { text, truncated: false };
+      } catch (error) {
+        if (error?.status !== 401 || forceRefresh || text) throw error;
+      } finally {
+        signal?.removeEventListener('abort', stop);
+      }
+    }
+  }
+
   async function* streamChat(messages, options = {}) {
     const config = await requireSelectedConfig();
     if (config.provider === AI_PROVIDER_API_KEY) {
@@ -548,6 +585,7 @@ export function createAiProvider({
     testAiProvider,
     streamChat,
     completeText,
+    completeTextLimited,
   };
 }
 
@@ -562,3 +600,4 @@ export const getAiStatus = defaultProvider.getAiStatus;
 export const testAiProvider = defaultProvider.testAiProvider;
 export const streamChat = defaultProvider.streamChat;
 export const completeText = defaultProvider.completeText;
+export const completeTextLimited = defaultProvider.completeTextLimited;

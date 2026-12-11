@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AI_PROVIDER_API_KEY,
   AI_PROVIDER_CHATGPT,
+  CHARS_PER_TOKEN,
   MASKED_API_KEY,
   createAiProvider,
   normalizeAiConfig,
@@ -863,5 +864,58 @@ describe('status and provider test', () => {
       chatgptConfig: { model: 'gpt-5.4' },
     } });
     await expect(provider.testAiProvider()).resolves.toEqual({ ok: true });
+  });
+});
+
+describe('completeTextLimited', () => {
+  const chatgpt = {
+    enabled: true,
+    provider: AI_PROVIDER_CHATGPT,
+    apiKeyConfig: { baseUrl: 'https://api.example/v1', apiKey: 'encrypted:fallback-key', model: 'api-model' },
+    chatgptConfig: { model: 'gpt-5.4' },
+  };
+  const api = { enabled: true, provider: AI_PROVIDER_API_KEY, apiKeyConfig: { baseUrl: 'https://api.example/v1', apiKey: 'encrypted:k', model: 'm' } };
+
+  it('cuts ChatGPT subscription output at the limit and stops reading the stream', async () => {
+    let produced = 0;
+    let aborted = false;
+    const streamCodexResponsesFn = vi.fn(async function* ({ signal }) {
+      signal.addEventListener('abort', () => { aborted = true; });
+      for (let i = 0; i < 1000; i++) {
+        produced++;
+        yield '研报解读'.repeat(5);
+      }
+    });
+    const { provider } = factory({ initial: chatgpt, streamCodexResponsesFn });
+    const { text, truncated } = await provider.completeTextLimited([{ role: 'user', content: 'Hi' }], { maxTokens: 64 });
+    expect(truncated).toBe(true);
+    expect(text.length).toBe(64 * CHARS_PER_TOKEN);
+    expect(aborted).toBe(true);
+    expect(produced).toBe(7);
+  });
+
+  it('returns ChatGPT output within the limit whole', async () => {
+    const streamCodexResponsesFn = vi.fn(async function* () { yield 'short'; yield ' answer'; });
+    const { provider } = factory({ initial: chatgpt, streamCodexResponsesFn });
+    await expect(provider.completeTextLimited([{ role: 'user', content: 'Hi' }], { maxTokens: 64 })).resolves.toEqual({ text: 'short answer', truncated: false });
+  });
+
+  it('refreshes ChatGPT credentials once on 401 before any output', async () => {
+    let calls = 0;
+    const streamCodexResponsesFn = vi.fn(async function* () {
+      calls++;
+      if (calls === 1) throw Object.assign(new Error('expired'), { status: 401 });
+      yield 'ok';
+    });
+    const { provider, deps } = factory({ initial: chatgpt, streamCodexResponsesFn });
+    await expect(provider.completeTextLimited([{ role: 'user', content: 'Hi' }], { maxTokens: 64 })).resolves.toEqual({ text: 'ok', truncated: false });
+    expect(deps.getCodexAccessFn).toHaveBeenLastCalledWith({ forceRefresh: true });
+  });
+
+  it('passes the limit to an API-key provider as max_tokens', async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ choices: [{ message: { content: 'provider text' } }] }));
+    const { provider } = factory({ initial: api, fetchFn });
+    await expect(provider.completeTextLimited([{ role: 'user', content: 'Hi' }], { maxTokens: 64 })).resolves.toEqual({ text: 'provider text', truncated: false });
+    expect(JSON.parse(fetchFn.mock.calls[0][1].body).max_tokens).toBe(64);
   });
 });

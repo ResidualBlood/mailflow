@@ -18,18 +18,27 @@ const errorKeys = {
   'Configure a bot token before enabling Telegram': 'telegram.errors.tokenRequired',
   'Configure a chat ID before enabling Telegram': 'telegram.errors.chatIdRequired',
   'Telegram notifications are disabled': 'telegram.errors.disabled',
+  'Configure a bot token before entering a chat by name': 'telegram.errors.chatNameNeedsToken',
+  'Wait a few seconds before sending another test': 'telegram.errors.testTooSoon',
 };
+const detailed = [
+  ['Telegram could not find that chat: ', 'telegram.errors.chatLookup', 'detail'],
+  ['Telegram destination is used by inbox rules: ', 'telegram.errors.inUse', 'rules'],
+];
 
 export function telegramErrorText(error, t) {
   const message = typeof error === 'string' ? error : error?.message;
   if (/^Telegram (returned|request)/.test(message || '')) return t('telegram.errors.delivery', { detail: message });
+  for (const [prefix, key, field] of detailed) {
+    if (message?.startsWith(prefix)) return t(key, { [field]: message.slice(prefix.length) });
+  }
   return t(Object.hasOwn(errorKeys, message) ? errorKeys[message] : 'webhooks.errors.request');
 }
 
 const TOPIC_LINK = /^(?:https?:\/\/)?t\.me\/c\/(\d{1,20})\/(\d{1,10})(?:\/\d{1,10})?\/?$/i;
 const LOOKS_LIKE_LINK = /^(?:https?:\/\/|t\.me\/)/i;
+const PUBLIC_LINK = /^(?:https?:\/\/)?t\.me\/[A-Za-z][A-Za-z0-9_]{4,31}\/?$/i;
 
-// A forum topic link, https://t.me/c/<chat>/<topic> or .../<topic>/<message>, as the chat ID and topic ID it names.
 export function parseTopicLink(text) {
   const match = TOPIC_LINK.exec(String(text || '').trim());
   if (!match || Number(match[2]) < 1 || Number(match[2]) > 2_147_483_647) return null;
@@ -55,7 +64,7 @@ function DestinationEditor({ destination, bots = [], onSaved, onRemoved, onCance
     if (topic) { setForm(f => ({ ...f, chatId: topic.chatId, threadId: String(topic.threadId) })); setDirty(true); setMessage(''); }
     else set('chatId', value);
   };
-  const badLink = LOOKS_LIKE_LINK.test(form.chatId.trim());
+  const badLink = LOOKS_LIKE_LINK.test(form.chatId.trim()) && !PUBLIC_LINK.test(form.chatId.trim());
   const run = async (fn, done) => {
     setBusy(true); setError(''); setMessage('');
     try { await fn(); if (done) setMessage(done); }

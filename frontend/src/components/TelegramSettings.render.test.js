@@ -174,6 +174,16 @@ describe('Telegram destinations', () => {
     assert.equal(button('common.save', form).disabled, true);
   });
 
+  test('accepts a public chat link or @username for the server to look up', async () => {
+    destinations = [stored()];
+    await mount();
+    const form = card(ID);
+    await setValue(input(form, 'telegram.chatId'), 'https://t.me/mailflow_group');
+    assert.doesNotMatch(form.textContent, /telegram.errors.topicLink/);
+    await click(button('common.save', form));
+    assert.deepEqual(calls.find(c => c.method === 'PUT').body, { chatId: 'https://t.me/mailflow_group' });
+  });
+
   test('clears a topic id', async () => {
     destinations = [stored({ threadId: 15 })];
     await mount();
@@ -239,5 +249,9 @@ describe('Telegram destinations', () => {
     assert.equal(telegramErrorText(new Error('Invalid Telegram topic ID'), t), 'telegram.errors.threadId');
     assert.equal(telegramErrorText(new Error('Make another destination the default before deleting this one'), t), 'telegram.errors.deleteDefault');
     assert.equal(telegramErrorText(new Error('Something else'), t), 'webhooks.errors.request');
+    assert.equal(telegramErrorText(new Error('Telegram destination is used by inbox rules: VIP, Broker'), t), 'telegram.errors.inUse {"rules":"VIP, Broker"}');
+    assert.equal(telegramErrorText(new Error('Telegram could not find that chat: Telegram returned HTTP 400: Bad Request: chat not found'), t),
+      'telegram.errors.chatLookup {"detail":"Telegram returned HTTP 400: Bad Request: chat not found"}');
+    assert.equal(telegramErrorText(new Error('Wait a few seconds before sending another test'), t), 'telegram.errors.testTooSoon');
   });
 });

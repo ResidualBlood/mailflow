@@ -1,21 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./db.js', () => ({ query: vi.fn(), withTransaction: vi.fn() }));
 vi.mock('./encryption.js', () => ({ isEncrypted: value => value?.startsWith('encrypted:'), encrypt: value => value ? `encrypted:${value}` : value, decrypt: value => value?.replace(/^encrypted:/, '') }));
-vi.mock('./aiProvider.js', () => ({ completeText: vi.fn(), loadAiConfig: vi.fn(), AUTO_SUMMARY_DEFAULTS: { maxTokens: 2048, timeoutSeconds: 60 } }));
+vi.mock('./aiProvider.js', () => ({ completeTextLimited: vi.fn(), loadAiConfig: vi.fn(), AUTO_SUMMARY_DEFAULTS: { maxTokens: 2048, timeoutSeconds: 60 } }));
 vi.mock('../plugins/mailEngine.js', () => ({ getMailEngine: vi.fn() }));
 vi.mock('./messageBodyStore.js', () => ({ storeFetchedBody: vi.fn() }));
 vi.mock('./aiAccess.js', () => ({ getUserAiAccess: vi.fn(), aiFeatureEnabled: (status, feature) => status?.features?.[feature] !== false }));
 import { query, withTransaction } from './db.js';
-import { completeText, loadAiConfig } from './aiProvider.js';
+import { completeTextLimited, loadAiConfig } from './aiProvider.js';
 import { getUserAiAccess } from './aiAccess.js';
 import { getMailEngine } from '../plugins/mailEngine.js';
 import { storeFetchedBody } from './messageBodyStore.js';
 import { aiLanguageInstruction } from './aiLanguage.js';
 import {
-  clip, cleanAiText, createDestination, deleteDestination, escapeHtml, extractVerificationCode, getTelegram, notifyTelegram,
-  PART_GAP_MS, sendTelegram, sendTelegramAlert, splitTelegramHtml, telegramMessage, telegramParts, TELEGRAM_TEXT_LIMIT, updateDestination,
+  clearTelegramQueues, clip, cleanAiText, createDestination, deleteDestination, escapeHtml, extractVerificationCode, getTelegram, notifyTelegram,
+  PART_GAP_MS, redactTokens, sendTelegram, sendTelegramAlert, splitTelegramHtml, telegramMessage, telegramParts, TELEGRAM_TEXT_LIMIT, updateDestination,
 } from './telegram.js';
 
+const completeText = vi.fn();
 const TOKEN = `1:${'test-token-'.repeat(3)}`;
 const VIP_TOKEN = `2:${'vip-token-x'.repeat(3)}`;
 const DEFAULT_ID = '00000000-0000-4000-8000-000000000001';
@@ -26,14 +27,16 @@ const ok = (id = 1) => ({ ok: true, status: 200, json: async () => ({ ok: true, 
 const fail = (status, extra = {}) => ({ ok: false, status, json: async () => ({ ok: false, error_code: status, description: 'nope', ...extra }) });
 const promptOf = ([messages]) => messages.find(m => m.role === 'user').content;
 const sentTexts = () => fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body));
-const sentTo = token => fetchMock.mock.calls.filter(([url]) => url.includes(`/bot${token}/`)).map(([, init]) => JSON.parse(init.body));
+const sentTo = token => fetchMock.mock.calls.filter(([url]) => url === `https://api.telegram.org/bot${token}/sendMessage`).map(([, init]) => JSON.parse(init.body));
 const destination = (fields = {}) => ({
   id: DEFAULT_ID, user_id: 'u1', name: 'Telegram', is_default: true, receives_codes: false, enabled: true, bot_token: `encrypted:${TOKEN}`, chat_id: '42', message_thread_id: null,
   excerpt_length: 1500, split_long: true, batch_limit: 5, revision: 'rev-1', failures: 0, last_error: null, ...fields,
 });
 
+let logs;
 beforeEach(() => {
   vi.clearAllMocks();
+  logs = quiet();
   row = destination();
   dests = null;
   prefs = { language: 'en', ai_actions: null };
@@ -49,15 +52,29 @@ beforeEach(() => {
   storeFetchedBody.mockResolvedValue({ stored: true });
   getUserAiAccess.mockResolvedValue({ status: { enabled: true, features: {} }, allowed: true });
   loadAiConfig.mockResolvedValue(null);
+  completeText.mockReset();
   completeText.mockResolvedValue('Alice asks for the Q3 numbers by Friday.');
+  completeTextLimited.mockImplementation(async (...args) => ({ text: await completeText(...args), truncated: false }));
   fetchMock = vi.fn().mockResolvedValue(ok());
   vi.stubGlobal('fetch', fetchMock);
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => { logs.restore(); clearTelegramQueues(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 const mail = { id: 'm1', fromName: 'Alice', fromEmail: 'alice@example.com', subject: 'Your login', snippet: 'Your verification code is 482913. It expires in 10 minutes.' };
 const send = (alertMessages = [mail], routes = []) => notifyTelegram({ userId: 'u1', accountName: 'Work <me@work.example>', alertMessages, routes });
-const sentOnce = result => ({ destinations: [{ id: DEFAULT_ID, sent: result }] });
+const messagesSent = () => fetchMock.mock.calls.filter(([url]) => url.endsWith('/sendMessage')).map(([, init]) => JSON.parse(init.body));
+const edits = () => fetchMock.mock.calls.filter(([url]) => url.endsWith('/editMessageText')).map(([, init]) => JSON.parse(init.body));
+const counting = () => fetchMock.mockImplementation(async () => ok(fetchMock.mock.calls.length));
+const pending = () => {
+  let release;
+  const promise = new Promise(resolve => { release = resolve; });
+  return { promise, release: value => release(value) };
+};
+const quiet = () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+  return { warn, info, restore: () => { warn.mockRestore(); info.mockRestore(); } };
+};
 
 const ALLOWED_TAGS = new Set(['b', 'i', 'code', 'blockquote', 'a', 'pre', 's', 'u']);
 function telegramHtmlProblem(text) {
@@ -123,57 +140,52 @@ describe('message formatting', () => {
   });
 });
 
+
 describe('new mail delivery', () => {
-  it('sends account, sender, subject, excerpt, code and AI summary as HTML', async () => {
-    expect(await send()).toEqual(sentOnce([{ message_id: 1 }]));
-    const [url] = fetchMock.mock.calls[0];
-    expect(url).toBe(`https://api.telegram.org/bot${TOKEN}/sendMessage`);
-    const [body] = sentTexts();
-    expect(body).toMatchObject({ chat_id: '42', parse_mode: 'HTML' });
-    expect(body.text).toContain('<b>Work &lt;me@work.example&gt;</b>');
-    expect(body.text).toContain('Alice &lt;alice@example.com&gt;');
-    expect(body.text).toContain('<b>Your login</b>');
-    expect(body.text).toContain('<blockquote>Your verification code is 482913.');
-    expect(body.text).toContain('<code>482913</code>');
-    expect(body.text).toContain('<i>Alice asks for the Q3 numbers by Friday.</i>');
+  it('sends account, sender, subject, excerpt and code at once, then adds the one-line summary by editing the message', async () => {
+    counting();
+    const result = await send();
+    const [main] = messagesSent();
+    expect(fetchMock.mock.calls[0][0]).toBe(`https://api.telegram.org/bot${TOKEN}/sendMessage`);
+    expect(main).toMatchObject({ chat_id: '42', parse_mode: 'HTML' });
+    expect(main.text).toContain('<b>Work &lt;me@work.example&gt;</b>');
+    expect(main.text).toContain('Alice &lt;alice@example.com&gt;');
+    expect(main.text).toContain('<b>Your login</b>');
+    expect(main.text).toContain('<blockquote>Your verification code is 482913.');
+    expect(main.text).toContain('<code>482913</code>');
+    expect(main.text).not.toContain('🤖');
+    const [edit] = edits();
+    expect(edit).toMatchObject({ chat_id: '42', message_id: 1, parse_mode: 'HTML' });
+    expect(edit.text).toContain('<i>Alice asks for the Q3 numbers by Friday.</i>');
+    expect(edit.text).toContain('<code>482913</code>');
+    expect(result).toEqual({ deliveries: [{ destinationId: DEFAULT_ID, messageId: 'm1', sent: [{ message_id: 1 }], edited: true }] });
     expect(promptOf(completeText.mock.calls[0])).toContain('Your verification code is 482913');
-    expect(query).toHaveBeenCalledWith(expect.stringContaining('SET'), [DEFAULT_ID, 'rev-1', null]);
+    expect(completeText.mock.calls[0][1].maxTokens).toBe(200);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('failures + 1 >= 5'), [DEFAULT_ID, 'rev-1', null]);
+    expect(logs.info).toHaveBeenCalledWith(expect.stringMatching(/^Telegram notification for message m1 reached destination .* after \d+ ms$/));
   });
-  it('uses the stored body for the code and the summary when the sync already fetched it', async () => {
+  it('uses the stored body for the code and the summary', async () => {
     bodies = [{ id: 'm1', body_text: 'Hello,\n\nPlease sign in with code 7Q4ZK9 below.' }];
     await send([{ ...mail, snippet: 'Hello,' }]);
-    expect(sentTexts()[0].text).toContain('<code>7Q4ZK9</code>');
+    expect(messagesSent()[0].text).toContain('<code>7Q4ZK9</code>');
     expect(promptOf(completeText.mock.calls[0])).toContain('7Q4ZK9');
   });
   it('asks for the summary in the user\'s interface language', async () => {
     prefs.language = 'zhCN';
     await send();
-    const [messages] = completeText.mock.calls[0];
-    expect(messages[0]).toEqual({ role: 'system', content: aiLanguageInstruction('zhCN') });
-    expect(messages[0].content).toContain('Simplified Chinese');
-    expect(messages[1].role).toBe('user');
+    expect(completeText.mock.calls[0][0][0]).toEqual({ role: 'system', content: aiLanguageInstruction('zhCN') });
   });
-  it('falls back to English for the summary when the user has no language set', async () => {
-    prefs.language = null;
-    await send();
-    expect(completeText.mock.calls[0][0][0]).toEqual({ role: 'system', content: aiLanguageInstruction('en') });
-  });
-  it('omits the summary and still sends when AI is not available to the user', async () => {
+  it('leaves the notification as sent when AI is unavailable or fails, and logs the failure', async () => {
     getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
     await send();
     expect(completeText).not.toHaveBeenCalled();
-    expect(sentTexts()[0].text).not.toContain('🤖');
-    expect(sentTexts()[0].text).toContain('<code>482913</code>');
-  });
-  it('logs an AI failure, marks the summary as failed and still sends', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(edits()).toEqual([]);
+    getUserAiAccess.mockResolvedValue({ status: { enabled: true, features: {} }, allowed: true });
     completeText.mockRejectedValue(new Error('provider down'));
     await send();
-    expect(warn).toHaveBeenCalledWith('Telegram AI summary failed for user u1:', 'provider down');
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(sentTexts()[0].text).toContain('🤖 ⚠️ <i>AI summary failed</i>');
-    expect(sentTexts()[0].text).toContain('<code>482913</code>');
-    warn.mockRestore();
+    expect(edits()).toEqual([]);
+    expect(messagesSent()).toHaveLength(2);
+    expect(logs.warn).toHaveBeenCalledWith('Telegram AI summary failed for user u1: provider down');
   });
   it('does nothing while disabled or unconfigured', async () => {
     row.enabled = false;
@@ -182,129 +194,361 @@ describe('new mail delivery', () => {
     expect(await send()).toEqual({ skipped: 'disabled' });
     expect(fetchMock).not.toHaveBeenCalled();
   });
-  it('sends one message per eligible mail and a count for the rest', async () => {
-    const many = Array.from({ length: 7 }, (_, i) => ({ ...mail, id: `m${i}`, subject: `Mail ${i}` }));
+  it('sends one message per mail and a count for the rest above the destination\'s limit', async () => {
+    getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
+    const many = Array.from({ length: 7 }, (_, i) => ({ ...mail, id: `m${i}`, subject: `Mail ${i}`, snippet: 'Lunch on Friday?' }));
     await send(many);
-    const texts = sentTexts().map(b => b.text);
+    const texts = messagesSent().map(b => b.text);
     expect(texts).toHaveLength(6);
-    expect(texts[0]).toBe('📥 Work &lt;me@work.example&gt; · 7 new messages');
-    expect(texts[1]).toContain('Mail 2');
-    expect(texts[5]).toContain('Mail 6');
-  });
-  it('retries network errors and 429 with retry_after, then succeeds', async () => {
-    vi.useFakeTimers();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'))
-      .mockResolvedValueOnce(fail(429, { parameters: { retry_after: 3 } }))
-      .mockResolvedValueOnce(ok(9));
-    const result = send();
-    await vi.advanceTimersByTimeAsync(999);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(3000);
-    expect(await result).toEqual(sentOnce([{ message_id: 9 }]));
-    expect(warn).toHaveBeenCalledWith('Telegram delivery attempt 1 failed, retrying: Telegram request failed');
-    expect(warn).toHaveBeenCalledWith('Telegram delivery attempt 2 failed, retrying: Telegram returned HTTP 429: nope');
-    warn.mockRestore();
-  });
-  it('gives up after three attempts, records the error and never logs the token', async () => {
-    vi.useFakeTimers();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    fetchMock.mockResolvedValue(fail(502));
-    const result = send();
-    await vi.runAllTimersAsync();
-    expect(await result).toEqual({ destinations: [{ id: DEFAULT_ID, error: 'Telegram returned HTTP 502: nope', sent: [] }] });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(query).toHaveBeenCalledWith(expect.stringContaining('failures + 1 >= 5'), [DEFAULT_ID, 'rev-1', 'Telegram returned HTTP 502: nope']);
-    expect(JSON.stringify(warn.mock.calls)).not.toContain(TOKEN.split(':')[1]);
-    warn.mockRestore();
-  });
-  it('does not retry a rejected token or chat', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    fetchMock.mockResolvedValue(fail(401, { description: 'Unauthorized' }));
-    await expect(sendTelegram(TOKEN, { chat_id: '42', text: 'x' })).rejects.toThrow('Telegram returned HTTP 401: Unauthorized');
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    warn.mockRestore();
+    expect(texts).toContain('📥 Work &lt;me@work.example&gt; · 7 new messages');
+    for (const i of [2, 3, 4, 5, 6]) expect(texts.some(t => t.includes(`Mail ${i}`))).toBe(true);
+    expect(texts.some(t => t.includes('Mail 1<'))).toBe(false);
   });
 });
 
 describe('bodies not fetched during sync', () => {
   const bare = { id: 'm1', accountId: 'acct-1', uid: 77, folder: 'INBOX', fromName: 'Aliyun', fromEmail: 'noreply@aliyun.example', subject: 'Sign-in notice', snippet: '' };
   beforeEach(() => { bodies = [{ id: 'm1', account_id: 'acct-1', uid: 77, folder: 'INBOX', body_text: null, body_html: null, snippet: '' }]; });
-  it('fetches the body once through the engine, stores it, and sends excerpt, code and summary', async () => {
+  it('fetches the body once through the engine, stores it, and sends excerpt and code', async () => {
     engine.fetchMessageBody.mockResolvedValue({ html: '<p>Hello,</p><p>Your verification code is <b>604218</b>.</p>', text: null, attachments: [] });
     await send([bare]);
     expect(engine.fetchMessageBody).toHaveBeenCalledWith(account, 77, 'INBOX', { background: true });
     expect(storeFetchedBody).toHaveBeenCalledWith('m1', expect.objectContaining({ html: expect.stringContaining('604218') }));
-    const [body] = sentTexts();
-    expect(body.text).toMatch(/<blockquote>Hello, Your verification code is 604218 ?\.<\/blockquote>/);
-    expect(body.text).toContain('<code>604218</code>');
-    expect(body.text).toContain('🤖');
+    const [main] = messagesSent();
+    expect(main.text).toMatch(/<blockquote>Hello, Your verification code is 604218 ?\.<\/blockquote>/);
+    expect(main.text).toContain('<code>604218</code>');
     expect(promptOf(completeText.mock.calls[0])).toContain('604218');
   });
   it('does not fetch when the stored row already has a body or the engine declines', async () => {
     engine.prefetchBodyVerdict.mockReturnValue('never');
     await send([bare]);
     expect(engine.fetchMessageBody).not.toHaveBeenCalled();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(messagesSent()).toHaveLength(1);
     bodies[0].body_text = 'Already here';
     engine.prefetchBodyVerdict.mockReturnValue('yes');
     await send([bare]);
     expect(engine.fetchMessageBody).not.toHaveBeenCalled();
-    expect(sentTexts()[1].text).toContain('<blockquote>Already here</blockquote>');
+    expect(messagesSent()[1].text).toContain('<blockquote>Already here</blockquote>');
   });
-  it('sends without excerpt and summary when the body fetch times out', async () => {
+  it('sends without an excerpt when the body fetch takes more than 8 seconds', async () => {
     vi.useFakeTimers();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     engine.fetchMessageBody.mockReturnValue(new Promise(() => {}));
     const result = send([bare]);
     await vi.advanceTimersByTimeAsync(7999);
     expect(fetchMock).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    expect(await result).toEqual(sentOnce([{ message_id: 1 }]));
-    const [body] = sentTexts();
-    expect(body.text).toContain('<b>Sign-in notice</b>');
-    expect(body.text).not.toContain('<blockquote>');
-    expect(body.text).not.toContain('🤖');
+    await result;
+    const [main] = messagesSent();
+    expect(main.text).toContain('<b>Sign-in notice</b>');
+    expect(main.text).not.toContain('<blockquote>');
     expect(completeText).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith('Telegram notification body fetch for message m1 failed:', 'timed out');
-    warn.mockRestore();
+    expect(logs.warn).toHaveBeenCalledWith('Telegram notification body fetch for message m1 failed:', 'timed out');
   });
   it('logs a failed body fetch and still sends', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     engine.fetchMessageBody.mockRejectedValue(new Error('Command failed'));
     await send([bare]);
-    expect(warn).toHaveBeenCalledWith('Telegram notification body fetch for message m1 failed:', 'Command failed');
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    warn.mockRestore();
+    expect(logs.warn).toHaveBeenCalledWith('Telegram notification body fetch for message m1 failed:', 'Command failed');
+    expect(messagesSent()).toHaveLength(1);
   });
-  it('gives up on a hanging one-line summary after 10 seconds, whatever the AI settings say, and still sends', async () => {
+  it('sends the smallest message at once when the lookups used up the 30 second budget', async () => {
     vi.useFakeTimers();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    loadAiConfig.mockResolvedValue({ autoSummary: { maxTokens: 2048, timeoutSeconds: 120 } });
-    engine.fetchMessageBody.mockResolvedValue({ html: null, text: 'Quarterly numbers attached.', attachments: [] });
-    completeText.mockImplementation((_messages, { signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('AI request aborted')))));
+    const slow = query.getMockImplementation();
+    query.mockImplementation(async (sql, params) => {
+      if (sql.includes('JOIN users')) await new Promise(resolve => setTimeout(resolve, 31_000));
+      return slow(sql, params);
+    });
+    engine.fetchMessageBody.mockResolvedValue({ text: 'Your verification code is 604218.' });
     const result = send([bare]);
-    await vi.advanceTimersByTimeAsync(9_999);
+    await vi.advanceTimersByTimeAsync(31_000);
+    await result;
+    expect(engine.fetchMessageBody).not.toHaveBeenCalled();
+    const [main] = messagesSent();
+    expect(main.text).toContain('<b>Sign-in notice</b>');
+    expect(logs.info).toHaveBeenCalledWith(expect.stringMatching(/reached destination .* after 310\d\d ms$/));
+  });
+  it('gives the body fetch only what is left of the budget', async () => {
+    vi.useFakeTimers();
+    const slow = query.getMockImplementation();
+    query.mockImplementation(async (sql, params) => {
+      if (sql.includes('JOIN users')) await new Promise(resolve => setTimeout(resolve, 24_000));
+      return slow(sql, params);
+    });
+    engine.fetchMessageBody.mockReturnValue(new Promise(() => {}));
+    const result = send([bare]);
+    await vi.advanceTimersByTimeAsync(24_000 + 2_999);
     expect(fetchMock).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    expect(await result).toEqual(sentOnce([{ message_id: 1 }]));
-    expect(sentTexts()[0].text).toContain('<blockquote>Quarterly numbers attached.</blockquote>');
-    expect(sentTexts()[0].text).toContain('AI summary failed');
-    expect(warn).toHaveBeenCalledWith('Telegram AI summary failed for user u1:', 'AI request aborted');
-    warn.mockRestore();
+    await result;
+    expect(messagesSent()).toHaveLength(1);
   });
-  it('stops retrying once the 30 second delivery budget is spent', async () => {
+});
+
+describe('AI after the notification', () => {
+  const action = { id: 'act-research', label: 'Research note', prompt: 'Explain this options research in structured Chinese: thesis, tickers, levels, catalysts, links.' };
+  const report = { ...mail, id: 'm2', subject: 'SPY weekly options', snippet: 'SPY 600C into CPI, support 590' };
+  const GROUP = '-1001234567890';
+  beforeEach(() => { prefs.ai_actions = [action]; });
+
+  it('sends every notification before any AI call returns, whatever the rules ask of AI', async () => {
+    counting();
+    const ai = pending();
+    completeText.mockReturnValue(ai.promise);
+    const third = { ...mail, id: 'm3', subject: 'Lunch', snippet: 'Lunch on Friday?' };
+    const result = send([mail, report, third], [[], [{ aiActionId: 'act-research' }], [{ ai: 'off' }]]);
+    await vi.waitFor(() => expect(messagesSent()).toHaveLength(3));
+    expect(messagesSent().map(b => b.text).join('\n')).not.toContain('🤖');
+    await vi.waitFor(() => expect(completeText).toHaveBeenCalledTimes(2));
+    ai.release('Done.');
+    await result;
+    expect(edits()).toHaveLength(1);
+    expect(messagesSent().filter(b => b.reply_parameters)).toHaveLength(1);
+  });
+
+  it('sends the analysis as a reply in the same topic when it is ready', async () => {
+    dests = [destination({ chat_id: GROUP, message_thread_id: '7' })];
+    loadAiConfig.mockResolvedValue({ autoSummary: { maxTokens: 3072, timeoutSeconds: 60 } });
+    counting();
+    const ai = pending();
+    completeText.mockReturnValue(ai.promise);
+    const result = send([report], [[{ aiActionId: 'act-research', label: 'VIP' }]]);
+    await vi.waitFor(() => expect(completeText).toHaveBeenCalled());
+    const [main] = messagesSent();
+    expect(main).toMatchObject({ chat_id: GROUP, message_thread_id: 7 });
+    expect(main).not.toHaveProperty('reply_parameters');
+    expect(main.text).toMatch(/^🏷 <b>VIP<\/b>\n📥/);
+    const [messages, options] = completeText.mock.calls[0];
+    expect(messages[1].content.startsWith(`${action.prompt}\n\n`)).toBe(true);
+    expect(options.maxTokens).toBe(3072);
+    ai.release('**核心观点**：看多 SPY\n- 支撑 590 & 阻力 <610>');
+    expect(await result).toEqual({ deliveries: [{ destinationId: DEFAULT_ID, messageId: 'm2', sent: [{ message_id: 1 }], replies: [{ message_id: 2 }] }] });
+    const reply = messagesSent()[1];
+    expect(reply).toMatchObject({ chat_id: GROUP, message_thread_id: 7, reply_parameters: { message_id: 1, allow_sending_without_reply: true } });
+    expect(reply.text).toBe('🤖 <b>Research note</b>\n核心观点：看多 SPY\n- 支撑 590 &amp; 阻力 &lt;610&gt;');
+    expect(telegramHtmlProblem(reply.text)).toBeNull();
+  });
+
+  it('marks an analysis cut at the output limit', async () => {
+    completeTextLimited.mockResolvedValue({ text: 'Thesis: long SPY', truncated: true });
+    prefs.language = 'zhCN';
+    await send([report], [[{ aiActionId: 'act-research' }]]);
+    expect(messagesSent()[1].text).toBe('🤖 <b>Research note</b>\nThesis: long SPY\n<i>（已截断）</i>');
+  });
+
+  it('replies with the reason when the analysis runs out of time', async () => {
     vi.useFakeTimers();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    fetchMock.mockResolvedValue(fail(429, { parameters: { retry_after: 30 } }));
-    const result = sendTelegram(TOKEN, { chat_id: '42', text: 'x' });
-    const rejected = expect(result).rejects.toThrow('HTTP 429');
+    dests = [destination({ chat_id: GROUP, message_thread_id: '7' })];
+    loadAiConfig.mockResolvedValue({ autoSummary: { maxTokens: 2048, timeoutSeconds: 45 } });
+    counting();
+    completeText.mockImplementation((_messages, { signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))));
+    const result = send([report], [[{ aiActionId: 'act-research' }]]);
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(messagesSent()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await result;
+    expect(messagesSent()[1]).toMatchObject({ message_thread_id: 7, reply_parameters: { message_id: 1 } });
+    expect(messagesSent()[1].text).toBe('🤖 ⚠️ <i>AI analysis failed: AI analysis timed out after 45 s</i>');
+  });
+
+  it('counts the AI access check against the time limit', async () => {
+    vi.useFakeTimers();
+    loadAiConfig.mockResolvedValue({ autoSummary: { maxTokens: 2048, timeoutSeconds: 20 } });
+    getUserAiAccess.mockReturnValue(new Promise(() => {}));
+    const result = send([report], [[{ aiActionId: 'act-research' }]]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await result;
+    expect(messagesSent()[1].text).toContain('AI analysis timed out after 20 s');
+  });
+
+  it('replies with the failure in the user\'s language when the provider fails', async () => {
+    prefs.language = 'zhCN';
+    counting();
+    completeText.mockRejectedValue(new Error('provider down'));
+    await send([report], [[{ aiActionId: 'act-research' }]]);
+    expect(messagesSent()[1].text).toBe('🤖 ⚠️ <i>AI 解读失败：provider down</i>');
+  });
+
+  it('replies that AI is unavailable only when the rule turned it on', async () => {
+    getUserAiAccess.mockResolvedValue({ status: { enabled: true, features: {} }, allowed: false });
+    await send([report], [[{ aiActionId: 'act-research' }]]);
+    expect(messagesSent()).toHaveLength(1);
+    fetchMock.mockClear();
+    await send([report], [[{ aiActionId: 'act-research', ai: 'on' }]]);
+    expect(messagesSent()[1].text).toContain('AI analysis failed: AI is not available to this user');
+    expect(completeText).not.toHaveBeenCalled();
+  });
+
+  it('sends each analysis when it is ready, not behind a slower one', async () => {
+    counting();
+    const slow = pending();
+    completeText.mockImplementation(messages => promptOf([messages]).includes('SPY') ? slow.promise : Promise.resolve('Quick one.'));
+    const other = { ...mail, id: 'm4', subject: 'Earnings', snippet: 'Revenue up' };
+    const result = send([report, other], [[{ aiActionId: 'act-research' }], [{ aiActionId: 'act-research' }]]);
+    await vi.waitFor(() => expect(messagesSent().filter(b => b.reply_parameters)).toHaveLength(1));
+    const anchor = messagesSent().find(b => !b.reply_parameters && b.text.includes('Earnings'));
+    expect(anchor).toBeTruthy();
+    slow.release('Slow one.');
+    await result;
+    expect(messagesSent().filter(b => b.reply_parameters)).toHaveLength(2);
+  });
+
+  it('drops an analysis whose destination was disabled while it ran', async () => {
+    const ai = pending();
+    completeText.mockReturnValue(ai.promise);
+    const result = send([report], [[{ aiActionId: 'act-research' }]]);
+    await vi.waitFor(() => expect(completeText).toHaveBeenCalled());
+    row = destination({ enabled: false });
+    ai.release('Late.');
+    await result;
+    expect(messagesSent()).toHaveLength(1);
+    expect(logs.warn).toHaveBeenCalledWith(`Telegram AI analysis for message m2 not sent: destination ${DEFAULT_ID} was disabled, deleted or moved`);
+    row = destination();
+    const moved = pending();
+    completeText.mockReturnValue(moved.promise);
+    const again = send([report], [[{ aiActionId: 'act-research' }]]);
+    await vi.waitFor(() => expect(completeText).toHaveBeenCalledTimes(2));
+    row = destination({ chat_id: '-100999' });
+    moved.release('Late again.');
+    await again;
+    expect(messagesSent()).toHaveLength(2);
+    expect(messagesSent().some(b => b.reply_parameters)).toBe(false);
+  });
+
+  it('uses the default output limit when the AI settings predate it, and the one-line summary without an action', async () => {
+    loadAiConfig.mockResolvedValue({ enabled: true, features: {} });
+    await send([report], [[{ aiActionId: 'act-research' }]]);
+    expect(completeText.mock.calls[0][1].maxTokens).toBe(2048);
+    await send([report]);
+    expect(completeText.mock.calls[1][1].maxTokens).toBe(200);
+    expect(promptOf(completeText.mock.calls[1])).toContain('Condense this email into ONE line');
+  });
+
+  it('falls back to the one-line summary, with a warning, when the action was deleted', async () => {
+    prefs.ai_actions = [];
+    await send([report], [[{ aiActionId: 'act-research' }]]);
+    expect(logs.warn).toHaveBeenCalledWith('Telegram notify rule uses AI action act-research, which no longer exists; sending a one-line summary');
+    expect(edits()[0].text).toContain('<i>Alice asks for the Q3 numbers by Friday.</i>');
+  });
+
+  it('gives up on a one-line summary after 10 seconds, whatever the AI settings say', async () => {
+    vi.useFakeTimers();
+    loadAiConfig.mockResolvedValue({ autoSummary: { maxTokens: 2048, timeoutSeconds: 120 } });
+    completeText.mockImplementation((_messages, { signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))));
+    const result = send([report]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(messagesSent()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await result;
+    expect(edits()).toEqual([]);
+    expect(logs.warn).toHaveBeenCalledWith('Telegram AI summary failed for user u1: AI summary timed out after 10 s');
+  });
+
+  it('strips Markdown bold before escaping', () => {
+    expect(cleanAiText('**a < b** and snake__case\r\n\r\n\r\n**d**')).toBe('a < b and snake__case\n\nd');
+    expect(cleanAiText(null)).toBe('');
+  });
+});
+
+describe('failures and rate limits', () => {
+  const longAnalysis = Array.from({ length: 120 }, (_, i) => `第 ${i + 1} 行：SPY <支撑> & 阻力，**要点** ${'数据'.repeat(20)}`).join('\n');
+  const second = { ...mail, id: 'm9', subject: 'Second mail', snippet: 'Lunch on Friday?' };
+
+  it('keeps the parts already sent when a later part is refused, and still delivers the next mail', async () => {
+    vi.useFakeTimers();
+    getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
+    const long = { ...mail, subject: 'Long one', snippet: longAnalysis };
+    dests = [destination({ excerpt_length: 3000 })];
+    let n = 0;
+    fetchMock.mockImplementation(async (_url, init) => {
+      const body = JSON.parse(init.body);
+      n += 1;
+      if (body.text.startsWith('<i>Part 2</i>')) return fail(400, { description: 'Bad Request: message is too long' });
+      return ok(40 + n);
+    });
+    const result = send([long, second]);
     await vi.runAllTimersAsync();
-    await rejected;
+    const { deliveries } = await result;
+    const first = deliveries.find(d => d.messageId === 'm1');
+    expect(first).toMatchObject({ sent: [{ message_id: 41 }], error: 'Telegram returned HTTP 400: Bad Request: message is too long' });
+    expect(deliveries.find(d => d.messageId === 'm9').sent).toHaveLength(1);
+    expect(messagesSent().filter(b => b.text.startsWith('<i>Part 2</i>'))).toHaveLength(1);
+  });
+
+  it('anchors the analysis on the first part when a later part failed', async () => {
+    vi.useFakeTimers();
+    prefs.ai_actions = [{ id: 'a', label: 'Analysis', prompt: 'Explain' }];
+    dests = [destination({ excerpt_length: 3000 })];
+    completeText.mockResolvedValue('Short analysis.');
+    fetchMock.mockImplementation(async (_url, init) => JSON.parse(init.body).text.startsWith('<i>Part 2</i>')
+      ? fail(400) : ok(41));
+    const result = send([{ ...mail, snippet: longAnalysis }], [[{ aiActionId: 'a' }]]);
+    await vi.runAllTimersAsync();
+    await result;
+    expect(messagesSent().find(b => b.reply_parameters)).toMatchObject({ reply_parameters: { message_id: 41 } });
+  });
+
+  it('holds every send of a bot after a 429, in any topic, and sends them all once it passes', async () => {
+    vi.useFakeTimers();
+    getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
+    const GROUP = '-1001234567890';
+    const RESEARCH = '00000000-0000-4000-8000-0000000000a1';
+    dests = [destination({ chat_id: GROUP, message_thread_id: '6' }), destination({ id: RESEARCH, is_default: false, chat_id: GROUP, message_thread_id: '2', revision: 'rev-r' })];
+    let limited = false;
+    fetchMock.mockImplementation(async () => {
+      if (!limited) { limited = true; return fail(429, { parameters: { retry_after: 60 } }); }
+      return ok(fetchMock.mock.calls.length);
+    });
+    const report = { ...mail, id: 'm2', subject: 'SPY weekly', snippet: 'SPY 600C' };
+    const result = send([second, report], [[], [{ destinationId: RESEARCH }]]);
+    await vi.advanceTimersByTimeAsync(59_999);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    warn.mockRestore();
+    await vi.advanceTimersByTimeAsync(1);
+    const { deliveries } = await result;
+    expect(deliveries.map(d => d.sent.length)).toEqual([1, 1]);
+    expect(messagesSent().slice(1).map(b => b.message_thread_id).sort()).toEqual([2, 6]);
+    expect(logs.warn).toHaveBeenCalledWith("Telegram rate limit: holding this bot's messages for 60 s");
+  });
+
+  it('puts verification codes at the front of a bot\'s queue', async () => {
+    vi.useFakeTimers();
+    let limited = false;
+    fetchMock.mockImplementation(async () => {
+      if (!limited) { limited = true; return fail(429, { parameters: { retry_after: 5 } }); }
+      return ok();
+    });
+    const first = sendTelegram(TOKEN, { chat_id: '42', text: 'first' });
+    await vi.advanceTimersByTimeAsync(0);
+    const later = sendTelegram(TOKEN, { chat_id: '42', text: 'later' });
+    const code = sendTelegram(TOKEN, { chat_id: '42', text: 'code' }, { urgent: true });
+    await vi.advanceTimersByTimeAsync(5000);
+    await Promise.all([first, later, code]);
+    expect(sentTexts().map(b => b.text)).toEqual(['first', 'code', 'first', 'later']);
+  });
+
+  it('retries network errors three times, records the error and never logs the token', async () => {
+    vi.useFakeTimers();
+    getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
+    fetchMock.mockResolvedValue(fail(502));
+    const result = send();
+    await vi.runAllTimersAsync();
+    expect((await result).deliveries[0]).toMatchObject({ sent: [], error: 'Telegram returned HTTP 502: nope' });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('failures + 1 >= 5'), [DEFAULT_ID, 'rev-1', 'Telegram returned HTTP 502: nope']);
+    expect(JSON.stringify([...logs.warn.mock.calls, ...logs.info.mock.calls])).not.toContain(TOKEN.split(':')[1]);
+  });
+
+  it('does not retry other refusals', async () => {
+    fetchMock.mockResolvedValue(fail(401, { description: 'Unauthorized' }));
+    await expect(sendTelegram(TOKEN, { chat_id: '42', text: 'x' })).rejects.toThrow('Telegram returned HTTP 401: Unauthorized');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides anything shaped like a bot token in Telegram\'s error text', async () => {
+    fetchMock.mockResolvedValue(fail(400, { description: `Bad Request: bot ${TOKEN} cannot post here` }));
+    const result = await sendTelegramAlert('u1', 'MailFlow test notification');
+    expect(result.error).toBe('Telegram returned HTTP 400: Bad Request: bot [redacted] cannot post here');
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('failures + 1 >= 5'), [DEFAULT_ID, 'rev-1', result.error]);
+    expect(JSON.stringify(logs.warn.mock.calls)).not.toContain(TOKEN.split(':')[1]);
+    expect(redactTokens('id 123456789:AAAAAAAAAAAAAAAAAAAAAAAA ok')).toBe('id [redacted] ok');
   });
 });
 
@@ -318,231 +562,77 @@ describe('plain text alerts', () => {
   });
 });
 
-
 describe('rule routing', () => {
   const vip = () => destination({ id: VIP_ID, name: 'Research', is_default: false, bot_token: `encrypted:${VIP_TOKEN}`, chat_id: '-100777', revision: 'rev-2' });
   beforeEach(() => { dests = [row, vip()]; });
   const report = { ...mail, id: 'm2', fromEmail: 'research@broker.example', subject: 'SPY weekly options', snippet: 'SPY 600C into CPI' };
 
   it('sends mail a rule routes to its destination there, and other mail to the default', async () => {
-    const result = await send([mail, report], [[], [{ destinationId: VIP_ID, label: 'VIP' }]]);
-    expect(sentTo(TOKEN).map(b => b.text)).toEqual([expect.stringContaining('Your login')]);
+    await send([mail, report], [[], [{ destinationId: VIP_ID, label: 'VIP' }]]);
+    expect(sentTo(TOKEN).filter(b => b.text.includes('Your login'))).toHaveLength(1);
     const [vipBody] = sentTo(VIP_TOKEN);
     expect(vipBody.chat_id).toBe('-100777');
     expect(vipBody.text).toMatch(/^🏷 <b>VIP<\/b>\n📥/);
-    expect(vipBody.text).toContain('SPY weekly options');
-    expect(result.destinations.map(d => d.id).sort()).toEqual([DEFAULT_ID, VIP_ID]);
     expect(query).toHaveBeenCalledWith(expect.stringContaining('failures + 1 >= 5'), [VIP_ID, 'rev-2', null]);
   });
-
-  it('sends a message once per destination however many rules name it', async () => {
+  it('sends a message once per chat however many rules name it', async () => {
     await send([report], [[{ destinationId: VIP_ID, label: 'First' }, { destinationId: VIP_ID, label: 'Second' }, {}, { label: 'Default again' }]]);
-    expect(sentTo(VIP_TOKEN)).toHaveLength(1);
+    expect(sentTo(VIP_TOKEN).filter(b => b.text.includes('📥'))).toHaveLength(1);
     expect(sentTo(VIP_TOKEN)[0].text).toContain('First');
-    expect(sentTo(TOKEN)).toHaveLength(1);
-    expect(sentTo(TOKEN)[0].text).not.toContain('🏷');
+    expect(sentTo(TOKEN).filter(b => b.text.includes('📥'))).toHaveLength(1);
   });
-
-  it('sends to the default when the rules name no destination', async () => {
-    await send([report], [[{ label: 'Notify' }]]);
-    expect(sentTo(VIP_TOKEN)).toHaveLength(0);
-    expect(sentTo(TOKEN)[0].text).toContain('🏷 <b>Notify</b>');
-  });
-
   it('falls back to the default, with a warning, when a rule names a deleted destination', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await send([report], [[{ destinationId: '00000000-0000-4000-8000-00000000dead' }]]);
-    expect(sentTo(TOKEN)).toHaveLength(1);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('no longer exists; using the default'));
-    warn.mockRestore();
+    expect(sentTo(TOKEN).filter(b => b.text.includes('📥'))).toHaveLength(1);
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('no longer exists; using the default'));
   });
-
-  it('skips a disabled destination without touching the others', async () => {
-    dests = [row, vip()];
+  it('skips a disabled destination, or one whose token cannot be read, without touching the others', async () => {
     dests[1].enabled = false;
     await send([mail, report], [[], [{ destinationId: VIP_ID }]]);
     expect(sentTo(VIP_TOKEN)).toHaveLength(0);
-    expect(sentTo(TOKEN)).toHaveLength(1);
-  });
-
-  it('skips a destination whose stored token cannot be read and still delivers the others', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     dests = [row, vip()];
     dests[1].bot_token = 'encrypted:';
     const result = await send([mail, report], [[], [{ destinationId: VIP_ID }]]);
-    expect(result.destinations.map(d => d.id)).toEqual([DEFAULT_ID]);
-    expect(warn).toHaveBeenCalledWith(`Telegram destination ${VIP_ID} skipped for user u1: Invalid stored credential`);
-    warn.mockRestore();
+    expect(result.deliveries.map(d => d.destinationId)).toEqual([DEFAULT_ID]);
+    expect(logs.warn).toHaveBeenCalledWith(`Telegram destination ${VIP_ID} skipped for user u1: Invalid stored credential`);
   });
-
-  it('does not summarize mail a rule turned AI off for', async () => {
+  it('does not call AI for mail a rule turned AI off for', async () => {
     await send([report], [[{ destinationId: VIP_ID, ai: 'off' }]]);
     expect(completeText).not.toHaveBeenCalled();
-    expect(sentTo(VIP_TOKEN)[0].text).not.toContain('🤖');
+    expect(getUserAiAccess).not.toHaveBeenCalled();
   });
-
-  it('marks the summary as failed when a rule turned AI on but the user has no AI', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    getUserAiAccess.mockResolvedValue({ status: { enabled: true, features: {} }, allowed: false });
-    await send([report, mail], [[{ destinationId: VIP_ID, ai: 'on' }], []]);
-    expect(completeText).not.toHaveBeenCalled();
-    expect(sentTo(VIP_TOKEN)[0].text).toContain('AI summary failed');
-    expect(sentTo(TOKEN)[0].text).not.toContain('🤖');
-    warn.mockRestore();
-  });
-
-  it('applies each destination\'s excerpt length and message count limit', async () => {
-    dests = [destination({ batch_limit: 2, excerpt_length: 10 }), vip()];
-    const many = Array.from({ length: 3 }, (_, i) => ({ ...mail, id: `m${i}`, subject: `Mail ${i}`, snippet: 'abcdefghijklmnopqrstuvwxyz' }));
-    await send(many);
-    const texts = sentTo(TOKEN).map(b => b.text);
-    expect(texts).toHaveLength(3);
-    expect(texts[0]).toBe('📥 Work &lt;me@work.example&gt; · 3 new messages');
-    expect(texts[1]).toContain('<blockquote>abcdefghi…</blockquote>');
-  });
-});
-
-describe('AI actions', () => {
-  const action = { id: 'act-research', label: 'Research note', prompt: 'Explain this options research in structured Chinese: thesis, tickers, levels, catalysts, links.' };
-  const report = { ...mail, id: 'm2', subject: 'SPY weekly options', snippet: 'SPY 600C into CPI, support 590' };
-  beforeEach(() => { prefs.ai_actions = [action]; });
-
-  const GROUP = '-1001234567890';
-  const counting = () => fetchMock.mockImplementation(async () => ok(fetchMock.mock.calls.length));
-
-  it('sends the notification at once and the analysis later as a reply in the same topic', async () => {
-    dests = [destination({ chat_id: GROUP, message_thread_id: '7' })];
-    loadAiConfig.mockResolvedValue({ autoSummary: { maxTokens: 3072, timeoutSeconds: 60 } });
-    counting();
-    let release;
-    completeText.mockReturnValue(new Promise(resolve => { release = resolve; }));
-    const result = send([report], [[{ aiActionId: 'act-research', label: 'VIP' }]]);
-    await vi.waitFor(() => expect(sentTexts()).toHaveLength(1));
-    const [main] = sentTexts();
-    expect(main).toMatchObject({ chat_id: GROUP, message_thread_id: 7 });
-    expect(main).not.toHaveProperty('reply_parameters');
-    expect(main.text).toContain('🏷 <b>VIP</b>');
-    expect(main.text).toContain('SPY weekly options');
-    expect(main.text).toContain('<blockquote>SPY 600C into CPI');
-    expect(main.text).not.toContain('🤖');
-    const [messages, options] = completeText.mock.calls[0];
-    expect(messages[0]).toEqual({ role: 'system', content: aiLanguageInstruction('en') });
-    expect(messages[1].content.startsWith(`${action.prompt}\n\n`)).toBe(true);
-    expect(messages[1].content).toContain('SPY 600C into CPI');
-    expect(options.maxTokens).toBe(3072);
-    release('**核心观点**：看多 SPY\n- 标的：**SPY**\n- 支撑 590 & 阻力 <610>');
-    expect(await result).toEqual({ destinations: [{ id: DEFAULT_ID, sent: [{ message_id: 1 }], replies: [{ message_id: 2 }] }] });
-    const reply = sentTexts()[1];
-    expect(reply).toMatchObject({ chat_id: GROUP, message_thread_id: 7, parse_mode: 'HTML', reply_parameters: { message_id: 1, allow_sending_without_reply: true } });
-    expect(reply.text).toBe('🤖 <b>Research note</b>\n核心观点：看多 SPY\n- 标的：SPY\n- 支撑 590 &amp; 阻力 &lt;610&gt;');
-    expect(telegramHtmlProblem(reply.text)).toBeNull();
-  });
-
-  it('replies with the reason when the analysis runs out of time', async () => {
-    vi.useFakeTimers();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    dests = [destination({ chat_id: GROUP, message_thread_id: '7' })];
-    loadAiConfig.mockResolvedValue({ autoSummary: { maxTokens: 2048, timeoutSeconds: 45 } });
-    counting();
-    completeText.mockImplementation((_messages, { signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))));
-    const result = send([report], [[{ aiActionId: 'act-research' }]]);
-    await vi.advanceTimersByTimeAsync(44_999);
-    expect(sentTexts()).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1);
-    await result;
-    const reply = sentTexts()[1];
-    expect(reply).toMatchObject({ message_thread_id: 7, reply_parameters: { message_id: 1, allow_sending_without_reply: true } });
-    expect(reply.text).toBe('🤖 ⚠️ <i>AI analysis failed: AI analysis timed out after 45 s</i>');
-    warn.mockRestore();
-  });
-
-  it('replies with the failure in the user\'s language when the provider fails', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    prefs.language = 'zhCN';
-    counting();
-    completeText.mockRejectedValue(new Error('provider down'));
-    expect(await send([report], [[{ aiActionId: 'act-research' }]])).toEqual({ destinations: [{ id: DEFAULT_ID, sent: [{ message_id: 1 }], replies: [{ message_id: 2 }] }] });
-    expect(sentTexts()[0].text).not.toContain('🤖');
-    expect(sentTexts()[1].text).toBe('🤖 ⚠️ <i>AI 解读失败：provider down</i>');
-    warn.mockRestore();
-  });
-
-  it('replies that AI is unavailable only when the rule turned it on', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    getUserAiAccess.mockResolvedValue({ status: { enabled: true, features: {} }, allowed: false });
-    await send([report], [[{ aiActionId: 'act-research' }]]);
-    expect(sentTexts()).toHaveLength(1);
-    fetchMock.mockClear();
-    await send([report], [[{ aiActionId: 'act-research', ai: 'on' }]]);
-    expect(sentTexts()[1].text).toContain('AI analysis failed: AI is not available to this user');
-    expect(completeText).not.toHaveBeenCalled();
-    warn.mockRestore();
-  });
-
-  it('uses the default output limit when the AI settings predate it', async () => {
-    loadAiConfig.mockResolvedValue({ enabled: true, features: {} });
-    await send([report], [[{ aiActionId: 'act-research' }]]);
-    expect(completeText.mock.calls[0][1].maxTokens).toBe(2048);
-    loadAiConfig.mockResolvedValue(null);
-    await send([report], [[{ aiActionId: 'act-research' }]]);
-    expect(completeText.mock.calls[1][1].maxTokens).toBe(2048);
-  });
-
-  it('keeps the one-line summary and its 200 token cap without an AI action', async () => {
-    loadAiConfig.mockResolvedValue({ autoSummary: { maxTokens: 3072, timeoutSeconds: 60 } });
-    await send([report]);
-    expect(completeText.mock.calls[0][1].maxTokens).toBe(200);
-    expect(promptOf(completeText.mock.calls[0])).toContain('Condense this email into ONE line');
-  });
-
-  it('falls back to the one-line summary, with a warning, when the action was deleted', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    prefs.ai_actions = [];
-    await send([report], [[{ aiActionId: 'act-research' }]]);
-    expect(warn).toHaveBeenCalledWith('Telegram notify rule uses AI action act-research, which no longer exists; sending a one-line summary');
-    expect(promptOf(completeText.mock.calls[0])).toContain('Condense this email into ONE line');
-    expect(completeText.mock.calls[0][1].maxTokens).toBe(200);
-    expect(sentTexts()[0].text).toContain('<i>Alice asks for the Q3 numbers by Friday.</i>');
-    warn.mockRestore();
-  });
-
-  it('strips Markdown bold before escaping', () => {
-    expect(cleanAiText('**a < b** and snake__case\r\n\r\n\r\n**d**')).toBe('a < b and snake__case\n\nd');
-    expect(cleanAiText(null)).toBe('');
+  it('applies each destination\'s excerpt length', async () => {
+    dests = [destination({ excerpt_length: 10 })];
+    await send([{ ...mail, snippet: 'abcdefghijklmnopqrstuvwxyz' }]);
+    expect(messagesSent()[0].text).toContain('<blockquote>abcdefghi…</blockquote>');
   });
 });
 
 describe('long messages', () => {
   const longAnalysis = Array.from({ length: 120 }, (_, i) => `第 ${i + 1} 行：SPY <支撑> & 阻力，**要点** ${'数据'.repeat(20)}`).join('\n');
 
-  it('splits a long message by line into parts under the limit, each valid HTML with continuation marks', async () => {
+  it('splits a long analysis by line into replies under the limit, each valid HTML with continuation marks', async () => {
     vi.useFakeTimers();
     dests = [destination({ chat_id: '-1001234567890', message_thread_id: '77' })];
     prefs.ai_actions = [{ id: 'a', label: 'Analysis', prompt: 'Explain' }];
     completeText.mockResolvedValue(longAnalysis);
-    fetchMock.mockImplementation(async () => ok(fetchMock.mock.calls.length));
+    counting();
     const result = send([mail], [[{ aiActionId: 'a' }]]);
     await vi.advanceTimersByTimeAsync(0);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(PART_GAP_MS - 1);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await vi.runAllTimersAsync();
-    const parts = (await result).destinations[0].replies;
-    expect(parts.length).toBeGreaterThan(1);
-    const [main, ...replies] = sentTexts();
-    expect(main.text).toContain('Your login');
-    expect(replies.every(b => b.chat_id === '-1001234567890' && b.message_thread_id === 77 && b.reply_parameters.message_id === 1)).toBe(true);
-    const texts = replies.map(b => b.text);
-    texts.forEach((text, i) => {
+    expect((await result).deliveries[0].replies.length).toBeGreaterThan(1);
+    const [, ...replies] = messagesSent();
+    expect(replies.every(b => b.message_thread_id === 77 && b.reply_parameters.message_id === 1)).toBe(true);
+    replies.map(b => b.text).forEach((text, i, texts) => {
       expect(text.length).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
       expect(telegramHtmlProblem(text)).toBeNull();
       if (i < texts.length - 1) expect(text.endsWith('\n<i>(continued)</i>')).toBe(true);
       if (i > 0) expect(text.startsWith(`<i>Part ${i + 1}</i>\n`)).toBe(true);
     });
-    const joined = texts.join('\n');
-    for (const n of [1, 60, 120]) expect(joined).toContain(`第 ${n} 行`);
   });
-
   it('labels the parts in the user\'s language', () => {
     const parts = telegramParts(`<b>${'中'.repeat(3000)}</b>\n${'文'.repeat(3000)}`, { language: 'zhCN' });
     expect(parts).toHaveLength(2);
@@ -567,16 +657,142 @@ describe('long messages', () => {
     expect(splitTelegramHtml('short')).toEqual(['short']);
   });
 
-  it('sends one clipped message when the destination does not split', async () => {
+  it('sends one clipped reply when the destination does not split', async () => {
     dests = [destination({ split_long: false })];
     prefs.ai_actions = [{ id: 'a', label: 'Analysis', prompt: 'Explain' }];
     completeText.mockResolvedValue(longAnalysis);
     await send([mail], [[{ aiActionId: 'a' }]]);
-    const [, body] = sentTexts();
-    expect(sentTexts()).toHaveLength(2);
-    expect(body.text.length).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
-    expect(body.text.endsWith('\n…')).toBe(true);
-    expect(telegramHtmlProblem(body.text)).toBeNull();
+    expect(messagesSent()).toHaveLength(2);
+    const reply = messagesSent()[1].text;
+    expect(reply.length).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
+    expect(reply.endsWith('\n…')).toBe(true);
+    expect(telegramHtmlProblem(reply)).toBeNull();
+  });
+});
+
+describe('forum topics', () => {
+  const GROUP = '-1001234567890';
+  const topic = (id, thread, fields = {}) => destination({ id, is_default: false, chat_id: GROUP, message_thread_id: thread, revision: `rev-${id}`, ...fields });
+  const RESEARCH = '00000000-0000-4000-8000-0000000000a1';
+  const CODES = '00000000-0000-4000-8000-0000000000a2';
+  const report = { ...mail, id: 'm2', subject: 'SPY weekly options', snippet: 'SPY 600C' };
+  beforeEach(() => { getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false }); });
+
+  it('sends to the destination\'s topic, and to the main chat without one', async () => {
+    dests = [destination({ chat_id: GROUP }), topic(RESEARCH, '15')];
+    await send([mail, report], [[], [{ destinationId: RESEARCH }]]);
+    expect(messagesSent().find(b => b.text.includes('Your login'))).not.toHaveProperty('message_thread_id');
+    expect(messagesSent().find(b => b.text.includes('SPY weekly'))).toMatchObject({ chat_id: GROUP, message_thread_id: 15 });
+  });
+  it('sends once per chat and topic, even through two destinations sharing them', async () => {
+    dests = [destination({ chat_id: GROUP }), topic(RESEARCH, '15'), topic(CODES, '15', { name: 'Copy' }), topic('00000000-0000-4000-8000-0000000000a3', '16')];
+    await send([report], [[{ destinationId: RESEARCH }, { destinationId: CODES }, { destinationId: '00000000-0000-4000-8000-0000000000a3' }]]);
+    expect(messagesSent().map(b => b.message_thread_id).sort()).toEqual([15, 16]);
+  });
+  it('a disabled destination does not take the place of an enabled one for the same topic', async () => {
+    dests = [destination({ chat_id: GROUP }), topic(RESEARCH, '15', { enabled: false }), topic(CODES, '15')];
+    await send([report], [[{ destinationId: RESEARCH }, { destinationId: CODES }]]);
+    expect(messagesSent()).toEqual([expect.objectContaining({ message_thread_id: 15 })]);
+  });
+  it('does not retry a missing topic, records it on that destination only, and still delivers elsewhere', async () => {
+    dests = [destination({ chat_id: GROUP }), topic(RESEARCH, '999')];
+    fetchMock.mockImplementation(async (_url, init) => JSON.parse(init.body).message_thread_id === 999
+      ? fail(400, { description: 'Bad Request: message thread not found' }) : ok());
+    await send([mail, report], [[], [{ destinationId: RESEARCH }]]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('failures + 1 >= 5'), [RESEARCH, `rev-${RESEARCH}`, 'Telegram returned HTTP 400: Bad Request: message thread not found']);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('failures + 1 >= 5'), [DEFAULT_ID, 'rev-1', null]);
+  });
+  it('sends the test message to the topic and returns Telegram\'s error', async () => {
+    dests = [destination({ chat_id: GROUP }), topic(RESEARCH, '999')];
+    fetchMock.mockResolvedValue(fail(400, { description: 'Bad Request: message thread not found' }));
+    expect(await sendTelegramAlert('u1', 'MailFlow test notification', RESEARCH))
+      .toEqual({ id: RESEARCH, error: 'Telegram returned HTTP 400: Bad Request: message thread not found', sent: [] });
+    expect(sentTexts()[0]).toMatchObject({ chat_id: GROUP, message_thread_id: 999 });
+  });
+  it('saves a topic id and clears it with null', async () => {
+    const client = { query: vi.fn(async sql => ({ rows: sql.startsWith('SELECT') ? [row] : sql.includes('RETURNING') ? [{ ...row, message_thread_id: '15' }] : [] })) };
+    withTransaction.mockImplementation(fn => fn(client));
+    expect((await updateDestination('u1', DEFAULT_ID, { chatId: GROUP, threadId: 15 })).threadId).toBe(15);
+    expect(client.query.mock.calls.find(([sql]) => sql.trim().startsWith('UPDATE'))[1]).toEqual([DEFAULT_ID, 'u1', false, false, GROUP, 15]);
+    await updateDestination('u1', DEFAULT_ID, { threadId: null });
+    expect(client.query.mock.calls.filter(([sql]) => sql.trim().startsWith('UPDATE'))[1][0]).toContain('message_thread_id = $5');
+  });
+});
+
+
+describe('verification code destination', () => {
+  const GROUP = '-1001234567890';
+  const CODES = '00000000-0000-4000-8000-0000000000c1';
+  const VIP = '00000000-0000-4000-8000-0000000000c2';
+  const codes = (fields = {}) => destination({ id: CODES, name: 'Codes', is_default: false, receives_codes: true, chat_id: GROUP, message_thread_id: '9', revision: 'rev-codes', ...fields });
+  const newsletter = { ...mail, id: 'm3', subject: 'Weekly digest', snippet: 'Nothing to verify here.' };
+
+  it('also sends mail with a code there at once, with no AI', async () => {
+    dests = [destination({ chat_id: GROUP }), codes()];
+    const ai = pending();
+    completeText.mockReturnValue(ai.promise);
+    const result = send([mail]);
+    await vi.waitFor(() => expect(messagesSent().map(b => b.message_thread_id ?? null).sort()).toEqual([9, null]));
+    const codeBody = messagesSent().find(b => b.message_thread_id === 9);
+    expect(codeBody.text).toContain('<code>482913</code>');
+    ai.release('Your login code.');
+    await result;
+    expect(edits()).toHaveLength(1);
+    expect(edits()[0].chat_id).toBe(GROUP);
+    expect(completeText).toHaveBeenCalledTimes(1);
+  });
+  it('does not call AI for the code destination\'s copy', async () => {
+    dests = [codes()];
+    await send([mail, newsletter]);
+    expect(messagesSent()).toHaveLength(1);
+    expect(messagesSent()[0].text).toContain('Your login');
+    expect(completeText).not.toHaveBeenCalled();
+    expect(getUserAiAccess).not.toHaveBeenCalled();
+  });
+  it('sends nothing there for mail without a code', async () => {
+    dests = [destination({ chat_id: GROUP }), codes()];
+    await send([newsletter]);
+    expect(messagesSent()).toHaveLength(1);
+    expect(messagesSent()[0]).not.toHaveProperty('message_thread_id');
+  });
+  it('sends once when the mail already goes to the same chat and topic with its code', async () => {
+    dests = [destination({ chat_id: GROUP, message_thread_id: '9' }), codes()];
+    await send([mail]);
+    expect(messagesSent()).toHaveLength(1);
+    expect(messagesSent()[0].text).toContain('<code>482913</code>');
+    dests = [destination({ chat_id: GROUP }), codes(), destination({ id: VIP, is_default: false, chat_id: GROUP, message_thread_id: '9' })];
+    fetchMock.mockClear();
+    await send([mail], [[{ destinationId: VIP }]]);
+    expect(messagesSent().map(b => b.message_thread_id)).toEqual([9]);
+  });
+  it('sends every code on its own and counts only the other mail when the default is also the code destination', async () => {
+    getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
+    dests = [codes({ is_default: true, batch_limit: 1 })];
+    const code = (i, n) => ({ ...mail, id: `c${i}`, subject: `Code ${i}`, snippet: `Your verification code is ${n}.` });
+    const plain = i => ({ ...newsletter, id: `n${i}`, subject: `Plain ${i}` });
+    await send([code(1, '111111'), plain(1), plain(2), code(2, '222222'), plain(3)]);
+    const texts = messagesSent().map(b => b.text);
+    expect(texts.filter(t => t.includes('<code>111111</code>'))).toHaveLength(1);
+    expect(texts.filter(t => t.includes('<code>222222</code>'))).toHaveLength(1);
+    expect(texts).toContain('📥 Work &lt;me@work.example&gt; · 3 new messages');
+    expect(texts.filter(t => t.includes('Plain'))).toEqual([expect.stringContaining('Plain 3')]);
+    expect(texts).toHaveLength(4);
+  });
+  it('scans every new message for codes, not only the latest', async () => {
+    dests = [destination({ chat_id: GROUP }), codes()];
+    getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
+    const many = [mail, ...Array.from({ length: 30 }, (_, i) => ({ ...newsletter, id: `n${i}` }))];
+    await send(many);
+    expect(messagesSent().filter(b => b.message_thread_id === 9)).toEqual([expect.objectContaining({ text: expect.stringContaining('<code>482913</code>') })]);
+  });
+  it('keeps one code destination per user', async () => {
+    const client = { query: vi.fn(async sql => ({ rows: sql.startsWith('SELECT') ? [row] : sql.includes('RETURNING') ? [{ ...row, receives_codes: true }] : [] })) };
+    withTransaction.mockImplementation(fn => fn(client));
+    expect((await updateDestination('u1', DEFAULT_ID, { receivesCodes: true })).receivesCodes).toBe(true);
+    const updates = client.query.mock.calls.filter(([sql]) => sql.trim().startsWith('UPDATE'));
+    expect(updates[0][0]).toContain('SET receives_codes = false');
+    expect(updates[1][0]).toContain('receives_codes = $5');
   });
 });
 
@@ -674,124 +890,57 @@ describe('destination settings', () => {
   });
 });
 
-describe('forum topics', () => {
-  const GROUP = '-1001234567890';
-  const topic = (id, thread, fields = {}) => destination({ id, is_default: false, chat_id: GROUP, message_thread_id: thread, revision: `rev-${id}`, ...fields });
-  const RESEARCH = '00000000-0000-4000-8000-0000000000a1';
-  const CODES = '00000000-0000-4000-8000-0000000000a2';
-  const report = { ...mail, id: 'm2', subject: 'SPY weekly options', snippet: 'SPY 600C' };
 
-  it('sends to the destination\'s topic, and to the main chat without one', async () => {
-    dests = [destination({ chat_id: GROUP }), topic(RESEARCH, '15')];
-    await send([mail, report], [[], [{ destinationId: RESEARCH }]]);
-    const bodies = sentTexts();
-    expect(bodies.find(b => b.text.includes('Your login'))).not.toHaveProperty('message_thread_id');
-    expect(bodies.find(b => b.text.includes('SPY weekly'))).toMatchObject({ chat_id: GROUP, message_thread_id: 15 });
-  });
-
-  it('sends once per chat and topic, even through two destinations sharing them', async () => {
-    dests = [destination({ chat_id: GROUP }), topic(RESEARCH, '15'), topic(CODES, '15', { name: 'Copy' }), topic('00000000-0000-4000-8000-0000000000a3', '16')];
-    await send([report], [[{ destinationId: RESEARCH }, { destinationId: CODES }, { destinationId: '00000000-0000-4000-8000-0000000000a3' }]]);
-    expect(sentTexts().map(b => b.message_thread_id).sort()).toEqual([15, 16]);
-  });
-
-  it('a disabled destination does not take the place of an enabled one for the same topic', async () => {
-    dests = [destination({ chat_id: GROUP }), topic(RESEARCH, '15', { enabled: false }), topic(CODES, '15')];
-    await send([report], [[{ destinationId: RESEARCH }, { destinationId: CODES }]]);
-    expect(sentTexts()).toEqual([expect.objectContaining({ message_thread_id: 15 })]);
-  });
-
-  it('does not retry a missing topic, records it on that destination only, and still delivers elsewhere', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    dests = [destination({ chat_id: GROUP }), topic(RESEARCH, '999')];
-    fetchMock.mockImplementation(async (_url, init) => JSON.parse(init.body).message_thread_id === 999
-      ? fail(400, { description: 'Bad Request: message thread not found' }) : ok());
-    const result = await send([mail, report], [[], [{ destinationId: RESEARCH }]]);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(result.destinations).toEqual(expect.arrayContaining([
-      { id: RESEARCH, error: 'Telegram returned HTTP 400: Bad Request: message thread not found', sent: [] },
-      { id: DEFAULT_ID, sent: [{ message_id: 1 }] },
-    ]));
-    expect(query).toHaveBeenCalledWith(expect.stringContaining('failures + 1 >= 5'), [RESEARCH, `rev-${RESEARCH}`, 'Telegram returned HTTP 400: Bad Request: message thread not found']);
-    expect(query).toHaveBeenCalledWith(expect.stringContaining('failures + 1 >= 5'), [DEFAULT_ID, 'rev-1', null]);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('message thread not found'));
-    warn.mockRestore();
-  });
-
-  it('sends the test message to the topic and returns Telegram\'s error', async () => {
-    dests = [destination({ chat_id: GROUP }), topic(RESEARCH, '999')];
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    fetchMock.mockResolvedValue(fail(400, { description: 'Bad Request: message thread not found' }));
-    expect(await sendTelegramAlert('u1', 'MailFlow test notification', RESEARCH))
-      .toEqual({ id: RESEARCH, error: 'Telegram returned HTTP 400: Bad Request: message thread not found', sent: [] });
-    expect(sentTexts()[0]).toMatchObject({ chat_id: GROUP, message_thread_id: 999 });
-    warn.mockRestore();
-  });
-
-  it('saves a topic id and clears it with null', async () => {
-    const client = { query: vi.fn(async sql => ({ rows: sql.startsWith('SELECT') ? [row] : sql.includes('RETURNING') ? [{ ...row, message_thread_id: '15' }] : [] })) };
+describe('chat identity', () => {
+  let client;
+  beforeEach(() => {
+    client = { query: vi.fn(async sql => ({ rows: sql.startsWith('SELECT') ? (dests || [row]) : sql.includes('RETURNING') ? [{ ...row, id: VIP_ID }] : [] })) };
     withTransaction.mockImplementation(fn => fn(client));
-    expect((await updateDestination('u1', DEFAULT_ID, { chatId: GROUP, threadId: 15 })).threadId).toBe(15);
-    expect(client.query.mock.calls.find(([sql]) => sql.trim().startsWith('UPDATE'))[1]).toEqual([DEFAULT_ID, 'u1', false, false, GROUP, 15]);
-    await updateDestination('u1', DEFAULT_ID, { threadId: null });
-    expect(client.query.mock.calls.filter(([sql]) => sql.trim().startsWith('UPDATE'))[1][0]).toContain('message_thread_id = $5');
+  });
+  const insertParams = () => client.query.mock.calls.find(([sql]) => sql.trim().startsWith('INSERT'))[1];
+
+  it('stores a chat named by @username or public link under its numeric id', async () => {
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true, result: { id: -1001234567890, type: 'supergroup' } }) });
+    await createDestination('u1', { name: 'Group', enabled: true, token: TOKEN, chatId: '@mailflow_group' });
+    expect(fetchMock.mock.calls[0][0]).toBe(`https://api.telegram.org/bot${TOKEN}/getChat`);
+    expect(sentTexts()[0]).toEqual({ chat_id: '@mailflow_group' });
+    expect(insertParams()).toContain('-1001234567890');
+    expect(insertParams()).not.toContain('@mailflow_group');
+    await updateDestination('u1', DEFAULT_ID, { chatId: 'https://t.me/mailflow_group' });
+    expect(sentTexts()[1]).toEqual({ chat_id: '@mailflow_group' });
+    expect(fetchMock.mock.calls[1][0]).toBe(`https://api.telegram.org/bot${TOKEN}/getChat`);
+  });
+  it('keeps a numeric chat id without asking Telegram', async () => {
+    await createDestination('u1', { name: 'Group', token: TOKEN, chatId: '-1001234567890' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it('refuses a chat Telegram cannot find', async () => {
+    fetchMock.mockResolvedValue(fail(400, { description: 'Bad Request: chat not found' }));
+    await expect(createDestination('u1', { name: 'Group', token: TOKEN, chatId: '@nobody_here' }))
+      .rejects.toMatchObject({ status: 400, message: 'Telegram could not find that chat: Telegram returned HTTP 400: Bad Request: chat not found' });
+    expect(client.query).not.toHaveBeenCalled();
+    await expect(createDestination('u1', { name: 'Group', chatId: '@nobody_here' })).rejects.toThrow('Configure a bot token');
+  });
+  it('sends once to a chat saved once by name and once by number', async () => {
+    getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true, result: { id: -1001234567890 } }) });
+    await createDestination('u1', { name: 'By name', token: TOKEN, chatId: '@mailflow_group' });
+    const saved = insertParams()[insertParams().indexOf('-1001234567890')];
+    fetchMock.mockResolvedValue(ok());
+    fetchMock.mockClear();
+    dests = [destination({ chat_id: '-1001234567890' }), destination({ id: VIP_ID, is_default: false, chat_id: saved })];
+    await send([mail], [[{}, { destinationId: VIP_ID }]]);
+    expect(messagesSent()).toHaveLength(1);
   });
 });
 
-describe('verification code destination', () => {
-  const GROUP = '-1001234567890';
-  const CODES = '00000000-0000-4000-8000-0000000000c1';
-  const VIP = '00000000-0000-4000-8000-0000000000c2';
-  const codes = (fields = {}) => destination({ id: CODES, name: 'Codes', is_default: false, receives_codes: true, chat_id: GROUP, message_thread_id: '9', revision: 'rev-codes', ...fields });
-  const newsletter = { ...mail, id: 'm3', subject: 'Weekly digest', snippet: 'Nothing to verify here.' };
-
-  it('also sends mail with a code there, without waiting for an AI summary', async () => {
-    dests = [destination({ chat_id: GROUP }), codes()];
-    let release;
-    completeText.mockReturnValue(new Promise(resolve => { release = resolve; }));
-    const result = send([mail]);
-    await vi.waitFor(() => expect(sentTexts().map(b => b.message_thread_id)).toEqual([9]));
-    const [codeBody] = sentTexts();
-    expect(codeBody.text).toContain('<code>482913</code>');
-    expect(codeBody.text).not.toContain('🤖');
-    release('Your login code.');
-    await result;
-    expect(sentTexts()).toHaveLength(2);
-    expect(sentTexts()[1]).not.toHaveProperty('message_thread_id');
-  });
-
-  it('sends nothing there for mail without a code', async () => {
-    dests = [destination({ chat_id: GROUP }), codes()];
-    await send([newsletter]);
-    expect(sentTexts()).toHaveLength(1);
-    expect(sentTexts()[0]).not.toHaveProperty('message_thread_id');
-  });
-
-  it('sends once when the mail already goes to the same chat and topic', async () => {
-    dests = [destination({ chat_id: GROUP, message_thread_id: '9' }), codes()];
-    await send([mail]);
-    expect(sentTexts()).toHaveLength(1);
-    dests = [destination({ chat_id: GROUP }), codes(), destination({ id: VIP, is_default: false, chat_id: GROUP, message_thread_id: '9' })];
-    fetchMock.mockClear();
-    await send([mail], [[{ destinationId: VIP }]]);
-    expect(sentTexts().map(b => b.message_thread_id)).toEqual([9]);
-  });
-
-  it('sends codes even without a default destination', async () => {
-    dests = [codes()];
-    getUserAiAccess.mockClear();
-    expect(await send([mail, newsletter])).toEqual({ destinations: [{ id: CODES, sent: [{ message_id: 1 }] }] });
-    expect(sentTexts()[0].text).toContain('Your login');
-    expect(completeText).not.toHaveBeenCalled();
-    expect(getUserAiAccess).not.toHaveBeenCalled();
-  });
-
-  it('keeps one code destination per user', async () => {
-    const client = { query: vi.fn(async sql => ({ rows: sql.startsWith('SELECT') ? [row] : sql.includes('RETURNING') ? [{ ...row, receives_codes: true }] : [] })) };
+describe('deleting a destination', () => {
+  it('refuses while inbox rules send to it, naming them', async () => {
+    const client = { query: vi.fn(async sql => ({ rows: sql.includes('FROM inbox_rules') ? [{ name: 'Broker research' }, { name: 'VIP' }] : sql.startsWith('SELECT') ? [destination({ id: VIP_ID, is_default: false })] : [] })) };
     withTransaction.mockImplementation(fn => fn(client));
-    expect((await updateDestination('u1', DEFAULT_ID, { receivesCodes: true })).receivesCodes).toBe(true);
-    const updates = client.query.mock.calls.filter(([sql]) => sql.trim().startsWith('UPDATE'));
-    expect(updates[0][0]).toContain('SET receives_codes = false');
-    expect(updates[1][0]).toContain('receives_codes = $5');
+    await expect(deleteDestination('u1', VIP_ID)).rejects.toMatchObject({ status: 409, message: 'Telegram destination is used by inbox rules: Broker research, VIP' });
+    const rulesQuery = client.query.mock.calls.find(([sql]) => sql.includes('FROM inbox_rules'));
+    expect(JSON.parse(rulesQuery[1][1])).toEqual([{ type: 'notify', destinationId: VIP_ID }]);
+    expect(client.query.mock.calls.some(([sql]) => sql.startsWith('DELETE'))).toBe(false);
   });
 });

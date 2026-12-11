@@ -204,6 +204,10 @@ async function drain(token, queue) {
         continue;
       }
       const job = queue.jobs.shift();
+      if (job.check && !await job.check()) {
+        job.reject(Object.assign(new Error('Destination changed before sending'), { cancelled: true }));
+        continue;
+      }
       job.attempt++;
       const outcome = await callTelegram(token, job.method, job.payload);
       if (own(outcome, 'result')) {
@@ -230,11 +234,11 @@ export function clearTelegramQueues() {
   bots.clear();
 }
 
-export function sendTelegram(token, payload, { method = 'sendMessage', urgent = false } = {}) {
+export function sendTelegram(token, payload, { method = 'sendMessage', urgent = false, check } = {}) {
   return new Promise((resolve, reject) => {
     if (!bots.has(token)) bots.set(token, { jobs: [], pausedUntil: 0, running: false });
     const queue = bots.get(token);
-    const job = { method, payload, urgent, attempt: 0, resolve, reject };
+    const job = { method, payload, urgent, check, attempt: 0, resolve, reject };
     const at = urgent ? queue.jobs.findIndex(j => !j.urgent) : -1;
     if (at === -1) queue.jobs.push(job);
     else queue.jobs.splice(at, 0, job);
@@ -399,8 +403,11 @@ export async function deleteDestination(userId, id) {
       if (others.rows.length) throw bad('Make another destination the default before deleting this one');
     }
     const rules = await client.query(
-      `SELECT name FROM inbox_rules WHERE user_id = $1 AND actions @> $2::jsonb ORDER BY priority, created_at`,
-      [userId, JSON.stringify([{ type: 'notify', destinationId: id }])],
+      `SELECT name FROM inbox_rules WHERE user_id = $1 AND EXISTS (
+         SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(actions) = 'array' THEN actions ELSE '[]'::jsonb END) a
+         WHERE a->>'type' = 'notify' AND lower(a->>'destinationId') = $2)
+       ORDER BY priority, created_at`,
+      [userId, id.toLowerCase()],
     );
     if (rules.rows.length) {
       throw Object.assign(new Error(`Telegram destination is used by inbox rules: ${rules.rows.map(r => r.name || '?').join(', ')}`), { status: 409 });
@@ -437,7 +444,7 @@ async function recordDelivery(id, revision, error) {
 
 const chatFields = row => ({ chat_id: row.chat_id, ...(row.message_thread_id == null ? {} : { message_thread_id: Number(row.message_thread_id) }) });
 
-async function sendParts({ row, token }, text, { parseMode, split = true, language, replyTo, urgent = false } = {}) {
+async function sendParts({ row, token }, text, { parseMode, split = true, language, replyTo, urgent = false, check } = {}) {
   const parts = parseMode ? telegramParts(text, { split, language }) : [clip(text, TELEGRAM_TEXT_LIMIT)];
   const sent = [];
   for (const [i, part] of parts.entries()) {
@@ -446,9 +453,9 @@ async function sendParts({ row, token }, text, { parseMode, split = true, langua
       sent.push(await sendTelegram(token, {
         ...chatFields(row), text: part, ...(parseMode ? { parse_mode: parseMode } : {}), link_preview_options: { is_disabled: true },
         ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
-      }, { urgent }));
+      }, { urgent, check }));
     } catch (err) {
-      return { sent, error: err.message };
+      return { sent, error: err.message, ...(err.cancelled ? { cancelled: true } : {}) };
     }
   }
   return { sent };
@@ -567,7 +574,8 @@ const chatKey = row => `${String(row.chat_id).toLowerCase()}|${row.message_threa
 const aiMode = route => (route.ai === 'on' || route.ai === 'off' ? route.ai : 'global');
 
 // Each message goes once to every chat or topic its notify rules name, a rule without one meaning
-// the default destination; mail no rule routed goes to the default. Where two rules send a message
+// the default destination; mail no rule routed goes to the default. A destination a rule names that
+// no longer exists is skipped, never replaced by the default. Where two rules send a message
 // to the same chat and topic, the first rule's settings apply.
 function plan(userId, destinations, alertMessages, routes) {
   const targets = new Map();
@@ -583,16 +591,16 @@ function plan(userId, destinations, alertMessages, routes) {
     }
     return targets.get(row.id);
   };
-  const byId = new Map(destinations.map(d => [d.id, d]));
+  const byId = new Map(destinations.map(d => [String(d.id).toLowerCase(), d]));
   const fallback = destinations.find(d => d.is_default);
   const plans = new Map();
   const chats = alertMessages.map(() => new Set());
   alertMessages.forEach((message, index) => {
     for (const route of routes[index]?.length ? routes[index] : [{}]) {
-      let row = route.destinationId ? byId.get(route.destinationId) : fallback;
+      const row = route.destinationId ? byId.get(String(route.destinationId).toLowerCase()) : fallback;
       if (route.destinationId && !row) {
-        console.warn(`Telegram destination ${route.destinationId} named by a notify rule no longer exists; using the default`);
-        row = fallback;
+        console.warn(`Telegram destination ${route.destinationId} named by a notify rule no longer exists; skipping it`);
+        continue;
       }
       const ok = row && target(row);
       if (!ok || chats[index].has(chatKey(row))) continue;
@@ -603,6 +611,22 @@ function plan(userId, destinations, alertMessages, routes) {
   });
   const codeRow = destinations.find(d => d.receives_codes);
   return { plans, chats, codeTarget: codeRow ? target(codeRow) : null };
+}
+
+// Checked again right before each queued send or retry, since a message can wait long behind a 429.
+function stillCurrent(userId, row) {
+  return async () => {
+    let fresh;
+    try {
+      fresh = (await query('SELECT * FROM telegram_destinations WHERE id = $1 AND user_id = $2', [row.id, userId])).rows[0];
+    } catch (err) {
+      console.warn(`Telegram destination ${row.id} could not be checked before sending: ${err.message}`);
+      return true;
+    }
+    const current = !!fresh?.enabled && chatKey(fresh) === chatKey(row);
+    if (!current) console.warn(`Telegram message to destination ${row.id} dropped: it was disabled, deleted or moved to another chat`);
+    return current;
+  };
 }
 
 async function currentDestination(userId, row) {
@@ -664,7 +688,8 @@ export async function notifyTelegram({ userId, accountName, alertMessages, route
         return {};
       }
       try {
-        await sendTelegram(target.token, { chat_id: target.row.chat_id, message_id: sent[0].message_id, text: parts[0], parse_mode: 'HTML', link_preview_options: { is_disabled: true } }, { method: 'editMessageText' });
+        await sendTelegram(target.token, { chat_id: target.row.chat_id, message_id: sent[0].message_id, text: parts[0], parse_mode: 'HTML', link_preview_options: { is_disabled: true } },
+          { method: 'editMessageText', check: stillCurrent(userId, target.row) });
         return { edited: true };
       } catch (err) {
         console.warn(`Telegram summary for message ${alertMessages[item.index].id} not added: ${err.message}`);
@@ -684,7 +709,7 @@ export async function notifyTelegram({ userId, accountName, alertMessages, route
       console.warn(`Telegram AI analysis for message ${alertMessages[item.index].id} not sent: destination ${target.row.id} was disabled, deleted or moved`);
       return {};
     }
-    const reply = await sendParts(current, analysisMessage({ ...analysis, language }), { parseMode: 'HTML', split: current.row.split_long, language, replyTo: sent[0].message_id });
+    const reply = await sendParts(current, analysisMessage({ ...analysis, language }), { parseMode: 'HTML', split: current.row.split_long, language, replyTo: sent[0].message_id, check: stillCurrent(userId, current.row) });
     if (reply.error) console.warn(`Telegram AI analysis to destination ${target.row.id} failed for user ${userId}: ${reply.error}`);
     return { replies: reply.sent, ...(reply.error ? { replyError: reply.error } : {}) };
   };
@@ -697,14 +722,16 @@ export async function notifyTelegram({ userId, accountName, alertMessages, route
       label: item.route.label, account: accountName, sender: senders[item.index], subject: message.subject,
       excerpt: content.snippet || content.text, excerptLength: row.excerpt_length, code: content.code,
     };
-    const { sent, error } = await sendParts(target, telegramMessage(fields), { parseMode: 'HTML', split: row.split_long, language, urgent: !!content.code });
+    const { sent, error, cancelled } = await sendParts(target, telegramMessage(fields),
+      { parseMode: 'HTML', split: row.split_long, language, urgent: !!content.code, check: stillCurrent(userId, row) });
     const elapsed = Date.now() - started;
     if (error) console.warn(`Telegram notification for message ${message.id} to destination ${row.id} failed for user ${userId} after ${elapsed} ms: ${error}`);
     else console.info(`Telegram notification for message ${message.id} reached destination ${row.id} after ${elapsed} ms`);
-    await recordDelivery(row.id, row.revision, error || null);
+    const recorded = cancelled ? null : recordDelivery(row.id, row.revision, error || null);
     const result = { destinationId: row.id, messageId: message.id, sent, ...(error ? { error } : {}) };
-    if (!sent.length || !aiFollowUp) return result;
-    return { ...result, ...await followUp(target, item, content, fields, sent) };
+    const ai = sent.length && aiFollowUp ? await followUp(target, item, content, fields, sent) : {};
+    await recorded;
+    return { ...result, ...ai };
   };
 
   // Above a destination's message limit, mail without a code that is not among the latest is
@@ -714,19 +741,17 @@ export async function notifyTelegram({ userId, accountName, alertMessages, route
     const latest = items.slice(-limit);
     const older = items.slice(0, Math.max(0, items.length - limit));
     const sends = latest.map(item => deliverOne(target, item));
-    const counted = [];
-    sends.push(...older.map(async item => {
-      if ((await contentOf(item.index)).code) return deliverOne(target, item);
-      counted.push(item);
-      return null;
-    }));
-    const results = await Promise.all(sends);
-    if (!counted.length) return results.filter(Boolean);
-    const coded = (await Promise.all(items.map(item => contentOf(item.index)))).filter(c => c.code).length;
-    const total = items.length - coded;
-    const count = await sendParts(target, `📥 ${escapeHtml(webhookText(language, { account: flat(accountName || 'MailFlow', 200), count: total }).title)}`, { parseMode: 'HTML', language });
-    if (count.error) console.warn(`Telegram message count to destination ${target.row.id} failed for user ${userId}: ${count.error}`);
-    return [...results.filter(Boolean), { destinationId: target.row.id, count: total, sent: count.sent, ...(count.error ? { error: count.error } : {}) }];
+    sends.push(...older.map(async item => ((await contentOf(item.index)).code ? deliverOne(target, item) : null)));
+    sends.push((async () => {
+      const contents = await Promise.all(items.map(item => contentOf(item.index)));
+      if (!older.some(item => !contents[items.indexOf(item)].code)) return null;
+      const total = contents.filter(c => !c.code).length;
+      const count = await sendParts(target, `📥 ${escapeHtml(webhookText(language, { account: flat(accountName || 'MailFlow', 200), count: total }).title)}`,
+        { parseMode: 'HTML', language, check: stillCurrent(userId, target.row) });
+      if (count.error) console.warn(`Telegram message count to destination ${target.row.id} failed for user ${userId}: ${count.error}`);
+      return { destinationId: target.row.id, count: total, sent: count.sent, ...(count.error ? { error: count.error } : {}) };
+    })());
+    return (await Promise.all(sends)).filter(Boolean);
   };
 
   const codeDeliveries = codeTarget ? alertMessages.map(async (_, index) => {

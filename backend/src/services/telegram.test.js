@@ -41,11 +41,12 @@ beforeEach(() => {
   dests = null;
   prefs = { language: 'en', ai_actions: null };
   bodies = [];
-  query.mockImplementation(async sql => ({
+  query.mockImplementation(async (sql, params) => ({
     rows: sql.includes('FROM messages') ? bodies
       : sql.includes('FROM email_accounts') ? [account]
         : sql.includes('JOIN users') ? (dests || (row ? [row] : [])).map(d => ({ ...d, ...prefs }))
-          : sql.startsWith('SELECT') ? (dests || (row ? [row] : [])) : [],
+          : sql.includes('FROM telegram_destinations WHERE id = $1') ? (dests || (row ? [row] : [])).filter(d => d.id === params[0])
+            : sql.startsWith('SELECT') ? (dests || (row ? [row] : [])) : [],
   }));
   engine = { prefetchBodyVerdict: vi.fn().mockReturnValue('yes'), fetchMessageBody: vi.fn() };
   getMailEngine.mockReturnValue(engine);
@@ -448,6 +449,71 @@ describe('AI after the notification', () => {
   });
 });
 
+describe('second review', () => {
+  const GROUP = '-1001234567890';
+  const action = { id: 'act-research', label: 'Research note', prompt: 'Explain' };
+  const plain = i => ({ ...mail, id: `p${i}`, subject: `Plain ${i}`, snippet: 'Lunch on Friday?' });
+
+  it('sends the count without waiting for the AI of the mail it does not cover', async () => {
+    prefs.ai_actions = [action];
+    dests = [destination({ batch_limit: 1 })];
+    const ai = pending();
+    completeText.mockReturnValue(ai.promise);
+    const result = send([plain(1), plain(2)], [[], [{ aiActionId: 'act-research' }]]);
+    await vi.waitFor(() => expect(messagesSent().map(b => b.text)).toContain('📥 Work &lt;me@work.example&gt; · 2 new messages'));
+    ai.release('Done.');
+    await result;
+  });
+
+  it('drops a queued code message once its destination is disabled and moved during a 429', async () => {
+    vi.useFakeTimers();
+    const codes = destination({ id: VIP_ID, is_default: false, receives_codes: true, chat_id: GROUP, message_thread_id: '9' });
+    dests = [codes];
+    fetchMock.mockResolvedValueOnce(fail(429, { parameters: { retry_after: 60 } }));
+    const result = send([mail]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    dests = [{ ...codes, enabled: false, chat_id: '-100999' }];
+    await vi.advanceTimersByTimeAsync(60_000);
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(logs.warn).toHaveBeenCalledWith(`Telegram message to destination ${VIP_ID} dropped: it was disabled, deleted or moved to another chat`);
+  });
+
+  it('drops a queued summary edit once its destination is disabled during a 429', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async url => (url.endsWith('/editMessageText') && edits().length === 1 ? fail(429, { parameters: { retry_after: 30 } }) : ok()));
+    const result = send();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(edits()).toHaveLength(1);
+    row = destination({ enabled: false });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await result;
+    expect(edits()).toHaveLength(1);
+  });
+
+  it('drops a queued analysis reply once its destination is disabled during a 429', async () => {
+    vi.useFakeTimers();
+    prefs.ai_actions = [action];
+    fetchMock.mockImplementation(async (_url, init) => (JSON.parse(init.body).reply_parameters && messagesSent().filter(b => b.reply_parameters).length === 1
+      ? fail(429, { parameters: { retry_after: 30 } }) : ok()));
+    const result = send([mail], [[{ aiActionId: 'act-research' }]]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(messagesSent().filter(b => b.reply_parameters)).toHaveLength(1);
+    row = destination({ enabled: false });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await result;
+    expect(messagesSent().filter(b => b.reply_parameters)).toHaveLength(1);
+  });
+
+  it('starts AI without waiting for the delivery status to be saved', async () => {
+    const lookups = query.getMockImplementation();
+    query.mockImplementation((sql, params) => (sql.includes('failures + 1 >= 5') ? new Promise(() => {}) : lookups(sql, params)));
+    send();
+    await vi.waitFor(() => expect(completeText).toHaveBeenCalled());
+  });
+});
+
 describe('failures and rate limits', () => {
   const longAnalysis = Array.from({ length: 120 }, (_, i) => `第 ${i + 1} 行：SPY <支撑> & 阻力，**要点** ${'数据'.repeat(20)}`).join('\n');
   const second = { ...mail, id: 'm9', subject: 'Second mail', snippet: 'Lunch on Friday?' };
@@ -581,10 +647,20 @@ describe('rule routing', () => {
     expect(sentTo(VIP_TOKEN)[0].text).toContain('First');
     expect(sentTo(TOKEN).filter(b => b.text.includes('📥'))).toHaveLength(1);
   });
-  it('falls back to the default, with a warning, when a rule names a deleted destination', async () => {
-    await send([report], [[{ destinationId: '00000000-0000-4000-8000-00000000dead' }]]);
-    expect(sentTo(TOKEN).filter(b => b.text.includes('📥'))).toHaveLength(1);
-    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('no longer exists; using the default'));
+  it('skips, with a warning, a destination a rule names that no longer exists, instead of the default', async () => {
+    const result = await send([report], [[{ destinationId: '00000000-0000-4000-8000-00000000dead' }]]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ skipped: 'disabled' });
+    expect(logs.warn).toHaveBeenCalledWith('Telegram destination 00000000-0000-4000-8000-00000000dead named by a notify rule no longer exists; skipping it');
+    await send([mail, report], [[], [{ destinationId: '00000000-0000-4000-8000-00000000dead' }]]);
+    expect(sentTo(TOKEN).filter(b => b.text.includes('📥'))).toEqual([expect.objectContaining({ text: expect.stringContaining('Your login') })]);
+  });
+  it('finds a destination a rule names in upper case', async () => {
+    const id = 'abcdef00-0000-4000-8000-00000000beef';
+    dests = [row, { ...vip(), id }];
+    await send([report], [[{ destinationId: id.toUpperCase() }]]);
+    expect(sentTo(VIP_TOKEN)).toHaveLength(1);
+    expect(sentTo(TOKEN)).toHaveLength(0);
   });
   it('skips a disabled destination, or one whose token cannot be read, without touching the others', async () => {
     dests[1].enabled = false;
@@ -940,7 +1016,7 @@ describe('deleting a destination', () => {
     withTransaction.mockImplementation(fn => fn(client));
     await expect(deleteDestination('u1', VIP_ID)).rejects.toMatchObject({ status: 409, message: 'Telegram destination is used by inbox rules: Broker research, VIP' });
     const rulesQuery = client.query.mock.calls.find(([sql]) => sql.includes('FROM inbox_rules'));
-    expect(JSON.parse(rulesQuery[1][1])).toEqual([{ type: 'notify', destinationId: VIP_ID }]);
+    expect(rulesQuery[1]).toEqual(['u1', VIP_ID]);
     expect(client.query.mock.calls.some(([sql]) => sql.startsWith('DELETE'))).toBe(false);
   });
 });

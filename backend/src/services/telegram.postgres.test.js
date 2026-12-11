@@ -102,6 +102,10 @@ describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('Telegram destinations 
       [users.fresh, JSON.stringify([{ type: 'move', value: 'X' }, { type: 'notify', destinationId: first.id, label: 'VIP' }]), JSON.stringify([{ type: 'notify' }])]);
     await expect(deleteDestination(users.fresh, first.id)).rejects.toMatchObject({ status: 409, message: 'Telegram destination is used by inbox rules: Broker research' });
     await database.query('DELETE FROM inbox_rules WHERE user_id = $1', [users.fresh]);
+    await database.query(`INSERT INTO inbox_rules (user_id, name, actions) VALUES ($1, 'Upper case', $2)`,
+      [users.fresh, JSON.stringify([{ type: 'notify', destinationId: first.id.toUpperCase() }])]);
+    await expect(deleteDestination(users.fresh, first.id)).rejects.toMatchObject({ status: 409, message: 'Telegram destination is used by inbox rules: Upper case' });
+    await database.query('DELETE FROM inbox_rules WHERE user_id = $1', [users.fresh]);
     await deleteDestination(users.fresh, first.id);
     await deleteDestination(users.fresh, second.id);
     expect(await rows(users.fresh)).toEqual([]);

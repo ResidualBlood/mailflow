@@ -62,6 +62,7 @@ function normalizeNotify(action) {
     if (value !== undefined && value !== null && value !== '') out[key] = value;
   }
   if (out.ai === 'global') delete out.ai;
+  if (typeof out.destinationId === 'string') out.destinationId = out.destinationId.toLowerCase();
   return out;
 }
 

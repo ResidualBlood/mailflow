@@ -199,6 +199,10 @@ describe('apply_label actions (D#751)', () => {
 describe('notify actions with Telegram settings', () => {
   const DEST = '6f1c1a2e-3b4d-4c5e-8f90-123456789abc';
 
+  it('stores the destination id in lower case', () => {
+    expect(normalizeActions([{ type: 'notify', destinationId: DEST.toUpperCase() }])).toEqual([{ type: 'notify', destinationId: DEST }]);
+  });
+
   it('keeps the given settings, trimmed, and drops blank ones and the global default', () => {
     expect(normalizeActions([{ type: 'notify', value: '', destinationId: ` ${DEST} `, ai: 'off', aiActionId: 'act-1', label: ' VIP ' }]))
       .toEqual([{ type: 'notify', destinationId: DEST, ai: 'off', aiActionId: 'act-1', label: 'VIP' }]);

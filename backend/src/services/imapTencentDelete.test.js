@@ -1,0 +1,339 @@
+// Deleting on a Tencent account (imap.qq.com, imap.exmail.qq.com) never expunges.
+//
+// On imap.qq.com a UID STORE +FLAGS \Deleted and UID EXPUNGE over UIDs 8362-8367 removed only
+// 8362, left 8363-8367 flagged \Deleted in INBOX, and removed UID 2, which was not in the set and
+// never reached Deleted Messages. So every delete there is a MOVE to the server's Trash, a delete
+// from Trash is refused, and no EXPUNGE, UID EXPUNGE or CLOSE is sent (providers.js noExpunge).
+//
+// The fake connection below is an in-memory server that logs every command MailFlow sends. Its
+// messageMove is imapflow's own move command, as in imapMoveFallback.test.js, so a server without
+// MOVE gets imapflow's real COPY + EXPUNGE fallback unless MailFlow avoids it.
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { EventEmitter } from 'node:events';
+import imapflowMove from 'imapflow/lib/commands/move.js';
+
+vi.mock('imapflow', () => ({ ImapFlow: vi.fn() }));
+vi.mock('./db.js', () => ({ query: vi.fn() }));
+vi.mock('./messageParser.js', () => ({ MAX_HEADER_FIELD: 500, parseMessage: vi.fn(), buildSnippetFromHtml: vi.fn(), snippetFromBody: vi.fn(), decodeMimeWords: vi.fn(), detectBulkFromParsedHeaders: vi.fn(), parseRawHeaders: vi.fn(), enrichParsedMetadata: vi.fn((p) => p) }));
+vi.mock('../routes/oauth.js', () => ({ refreshMicrosoftToken: vi.fn(), refreshGoogleToken: vi.fn() }));
+vi.mock('./emailSanitizer.js', () => ({ sanitizeEmail: vi.fn() }));
+vi.mock('./encryption.js', () => ({ decrypt: vi.fn(() => 'pw') }));
+vi.mock('./aiProvider.js', () => ({ getAiStatus: vi.fn(), completeText: vi.fn() }));
+vi.mock('./pushNotifications.js', () => ({ sendPushToUser: vi.fn() }));
+vi.mock('../utils/redact.js', () => ({ redactEmail: vi.fn(() => 'a***@example.com') }));
+vi.mock('./hostValidation.js', () => ({ resolveForConnection: vi.fn(), createPinnedLookup: vi.fn() }));
+vi.mock('./connectionPolicy.js', () => ({ getConnectionPolicy: vi.fn() }));
+vi.mock('./spamPipeline.js', () => ({ classifyAndTagMessage: vi.fn() }));
+vi.mock('./mailAccess.js', () => ({ getAccountAddresses: vi.fn(async () => []) }));
+
+import { ImapManager, evictPool, TRASH_DELETE_UNSUPPORTED } from './imapManager.js';
+import { ImapFlow } from 'imapflow';
+import { query } from './db.js';
+import { resolveForConnection } from './hostValidation.js';
+import { getConnectionPolicy } from './connectionPolicy.js';
+
+const TRASH = 'Deleted Messages';
+const qq = { id: 'qq', user_id: 'u1', imap_host: 'imap.qq.com', imap_port: 993, imap_tls: true, auth_user: 'u', auth_pass: 'enc', enabled: true };
+const exmail = { ...qq, id: 'exmail', imap_host: 'imap.exmail.qq.com' };
+const other = { ...qq, id: 'other', imap_host: 'imap.example.com' };
+
+// QQ's CAPABILITY, measured (qq-status-poll T1.log): MOVE and UIDPLUS, no CONDSTORE.
+const QQ_CAPS = ['IMAP4', 'IMAP4rev1', 'XLIST', 'MOVE', 'IDLE', 'NAMESPACE', 'CHILDREN', 'ID', 'UIDPLUS'];
+
+function makeServer({ capabilities = QQ_CAPS, trashFlagged = true } = {}) {
+  const folder = (uids, extra = {}) => ({ uids, uidNext: Math.max(0, ...uids) + 1, deleted: new Set(), ...extra });
+  return {
+    capabilities,
+    trashFlagged,
+    folders: {
+      INBOX: folder([2, 8362, 8363]),
+      Drafts: folder([7, 8]),
+      Junk: folder([30, 31, 32]),
+      Label: folder([40, 41]),
+      [TRASH]: folder([90]),
+    },
+    content: new Map(),
+    commands: [],
+  };
+}
+
+function contentOf(server, folder, uid) {
+  const key = `${folder}:${uid}`;
+  if (!server.content.has(key)) server.content.set(key, { messageId: `<${folder.replace(/ /g, '-').toLowerCase()}-${uid}@example.com>`, subject: `${folder} ${uid}` });
+  return server.content.get(key);
+}
+
+function uidSet(range, present) {
+  const max = present.length ? Math.max(...present) : 0;
+  const out = new Set();
+  for (const part of String(range).split(',')) {
+    const [a, b = a] = part.split(':').map(v => (v === '*' ? max : Number(v)));
+    for (let u = Math.min(a, b); u <= Math.max(a, b); u++) out.add(u);
+  }
+  return present.filter(u => out.has(u));
+}
+
+function relocate(server, from, to, uids) {
+  const src = server.folders[from];
+  const dst = server.folders[to];
+  const uidMap = new Map(uids.map(u => [u, dst.uidNext++]));
+  dst.uids.push(...uidMap.values());
+  for (const [s, d] of uidMap) server.content.set(`${to}:${d}`, contentOf(server, from, s));
+  return { src, uidMap };
+}
+
+function connectionTo(server) {
+  const log = (...cmd) => server.commands.push(cmd);
+  return Object.assign(new EventEmitter(), {
+    capabilities: new Map(server.capabilities.map(c => [c, true])),
+    enabled: new Set(),
+    states: { NOT_AUTHENTICATED: 1, AUTHENTICATED: 2, SELECTED: 3, LOGOUT: 4 },
+    state: 2,
+    mailbox: false,
+    connect: vi.fn(async () => {}),
+    close: vi.fn(function () { this.emit('close'); }),
+    logout: vi.fn(async () => { log('LOGOUT'); }),
+    noop: vi.fn(async () => true),
+
+    async getMailboxLock(path) {
+      log('SELECT', path);
+      this.mailbox = { path, exists: server.folders[path].uids.length };
+      this.state = this.states.SELECTED;
+      return { release: () => {} };
+    },
+    // imapflow sends CLOSE for these, and CLOSE expunges every \Deleted message in the folder.
+    async mailboxClose() { log('CLOSE', this.mailbox?.path); return true; },
+    async list() {
+      log('LIST');
+      return Object.keys(server.folders).map(path => ({
+        path, flags: new Set(),
+        specialUse: path === TRASH && server.trashFlagged ? '\\Trash' : path === 'Junk' ? '\\Junk' : path === 'Drafts' ? '\\Drafts' : undefined,
+      }));
+    },
+    async status(path) { return { path, uidNext: server.folders[path].uidNext }; },
+    async *fetch(range, _query, options) {
+      if (!options?.uid) throw new Error('FETCH by sequence number');
+      const path = this.mailbox.path;
+      for (const uid of uidSet(range, server.folders[path].uids)) {
+        const c = contentOf(server, path, uid);
+        yield { uid, size: 100, envelope: { messageId: c.messageId, subject: c.subject, from: [{ address: 'sender@example.com' }], date: new Date('2026-12-01T10:00:00Z') } };
+      }
+    },
+    async search(q) {
+      const f = server.folders[this.mailbox.path];
+      if (q.all) return [...f.uids];
+      if (q.deleted) return f.uids.filter(u => f.deleted.has(u));
+      if (q.header?.['Message-ID']) return f.uids.filter(u => contentOf(server, this.mailbox.path, u).messageId.includes(q.header['Message-ID']));
+      return uidSet(q.uid, f.uids);
+    },
+    async messageFlagsAdd(range, flags, options) {
+      if (!options?.uid) throw new Error('STORE by sequence number');
+      log('STORE +FLAGS', flags.join(' '), String(range));
+      const f = server.folders[this.mailbox.path];
+      if (flags.includes('\\Deleted')) uidSet(range, f.uids).forEach(u => f.deleted.add(u));
+      return true;
+    },
+    async messageFlagsRemove(range, flags, options) {
+      if (!options?.uid) throw new Error('STORE by sequence number');
+      log('STORE -FLAGS', flags.join(' '), String(range));
+      const f = server.folders[this.mailbox.path];
+      if (flags.includes('\\Deleted')) uidSet(range, f.uids).forEach(u => f.deleted.delete(u));
+      return true;
+    },
+    async messageCopy(range, destination, options) {
+      if (!options?.uid) throw new Error('COPY by sequence number');
+      const uids = uidSet(range, server.folders[this.mailbox.path].uids);
+      log('COPY', uids, destination);
+      const { uidMap } = relocate(server, this.mailbox.path, destination, uids);
+      const res = { path: this.mailbox.path, destination };
+      if (this.capabilities.has('UIDPLUS')) Object.assign(res, { uidValidity: 1n, uidMap });
+      return res;
+    },
+    // imapflow's expunge.js: STORE +FLAGS \Deleted, then UID EXPUNGE with UIDPLUS, else EXPUNGE.
+    async messageDelete(range, options) {
+      if (!options?.uid) throw new Error('EXPUNGE by sequence number');
+      const src = server.folders[this.mailbox.path];
+      await this.messageFlagsAdd(range, ['\\Deleted'], options);
+      const uidplus = this.capabilities.has('UIDPLUS');
+      const uids = (uidplus ? uidSet(range, src.uids) : src.uids).filter(u => src.deleted.has(u));
+      log(uidplus ? 'UID EXPUNGE' : 'EXPUNGE', uids);
+      src.uids = src.uids.filter(u => !uids.includes(u));
+      return true;
+    },
+    async exec(command, attributes) {
+      if (command !== 'UID MOVE') throw new Error(`unexpected ${command}`);
+      const from = this.mailbox.path;
+      const to = attributes[1].value;
+      const uids = uidSet(attributes[0].value, server.folders[from].uids);
+      log('UID MOVE', uids, to);
+      const { src } = relocate(server, from, to, uids);
+      src.uids = src.uids.filter(u => !uids.includes(u));
+      return { next: () => {}, response: { attributes: [] } };
+    },
+    messageMove(range, destination, options) {
+      return imapflowMove(this, [].concat(range).join(','), destination, options);
+    },
+  });
+}
+
+const sent = name => server.commands.filter(([c]) => c === name);
+// What must never reach a Tencent server.
+function expectNothingExpunged() {
+  expect(sent('EXPUNGE')).toEqual([]);
+  expect(sent('UID EXPUNGE')).toEqual([]);
+  expect(sent('CLOSE')).toEqual([]);
+}
+const row = (folder, uid) => ({ message_id: contentOf(server, folder, uid).messageId, subject: `${folder} ${uid}`, from_email: 'sender@example.com', date: '2026-12-01T10:00:00Z' });
+
+let server;
+let mgr;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.clearAllMocks();
+  for (const a of [qq, exmail, other]) evictPool(a.id);
+  getConnectionPolicy.mockResolvedValue({ allowPrivateHosts: true, allowInsecureTls: true });
+  resolveForConnection.mockResolvedValue({ host: '127.0.0.1', addresses: ['127.0.0.1'], servername: null });
+  // The folders table: Deleted Messages is the Trash by its special-use flag (mailUtils.js).
+  query.mockImplementation(async (sql) => (sql.includes("special_use = '\\Trash'") ? { rows: [{ path: TRASH }] } : { rows: [] }));
+  ImapFlow.mockImplementation(function () { return connectionTo(server); });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  mgr = new ImapManager(null);
+  vi.clearAllTimers();
+  mgr.syncFolderOnDemand = vi.fn(async () => {});
+  server = makeServer();
+});
+
+afterEach(() => {
+  for (const a of [qq, exmail, other]) evictPool(a.id);
+  vi.clearAllTimers();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('a Tencent delete outside Trash is a MOVE to the server Trash', () => {
+  it('permanentDeleteMessage (a draft, a label copy) moves the one uid and expunges nothing', async () => {
+    expect(await mgr.permanentDeleteMessage(qq, 7, 'Drafts', { expectRow: row('Drafts', 7) })).toBe(true);
+    expect(sent('UID MOVE')).toEqual([['UID MOVE', [7], TRASH]]);
+    expect(sent('STORE +FLAGS')).toEqual([]);
+    expect(server.folders.Drafts.uids).toEqual([8]);
+    expect(server.folders[TRASH].uids).toEqual([90, 91]);
+    expectNothingExpunged();
+  });
+
+  it('permanentDeleteMessage by Message-ID (draft replace, sent draft) moves too', async () => {
+    expect(await mgr.permanentDeleteMessage(exmail, 8, 'Drafts', { expectMessageId: contentOf(server, 'Drafts', 8).messageId })).toBe(true);
+    expect(sent('UID MOVE')).toEqual([['UID MOVE', [8], TRASH]]);
+    expectNothingExpunged();
+  });
+
+  it('bulkPermanentDelete moves the batch it checked and expunges nothing', async () => {
+    const r = await mgr.bulkPermanentDelete(qq, [7, 8], 'Drafts', { expectRows: new Map([[7, row('Drafts', 7)], [8, row('Drafts', 8)]]) });
+    expect(r).toEqual({ succeeded: [7, 8], failed: [], mismatched: [] });
+    expect(sent('UID MOVE')).toEqual([['UID MOVE', [7, 8], TRASH]]);
+    expect(server.folders.INBOX.uids).toEqual([2, 8362, 8363]);
+    expectNothingExpunged();
+  });
+
+  it('expungeMovedCopy (removeMessageCopy) moves the copy it found', async () => {
+    expect(await mgr.expungeMovedCopy(qq, 'Label', row('Label', 41), 40)).toBe(41);
+    expect(sent('UID MOVE')).toEqual([['UID MOVE', [41], TRASH]]);
+    expectNothingExpunged();
+  });
+
+  it('emptyFolder on Junk moves every message to Trash', async () => {
+    await mgr.emptyFolder(qq, 'Junk');
+    expect(sent('UID MOVE')).toEqual([['UID MOVE', [30, 31, 32], TRASH]]);
+    expect(server.folders.Junk.uids).toEqual([]);
+    expect(server.folders[TRASH].uids).toEqual([90, 91, 92, 93]);
+    expectNothingExpunged();
+  });
+
+  it('finds Trash from the folder mapping when LIST flags none', async () => {
+    server = makeServer({ trashFlagged: false });
+    query.mockImplementation(async (sql, params) => (sql.includes('no_select = false') && params[1] === TRASH ? { rows: [{ 1: 1 }] } : { rows: [] }));
+    expect(await mgr.permanentDeleteMessage({ ...qq, folder_mappings: { trash: TRASH } }, 7, 'Drafts')).toBe(true);
+    expect(sent('UID MOVE')).toEqual([['UID MOVE', [7], TRASH]]);
+    expectNothingExpunged();
+  });
+
+  it('fails loudly, deleting nothing, when there is no Trash at all', async () => {
+    server = makeServer({ trashFlagged: false });
+    query.mockResolvedValue({ rows: [] });
+    await expect(mgr.permanentDeleteMessage(qq, 7, 'Drafts')).rejects.toThrow('No Trash folder');
+    expect(server.folders.Drafts.uids).toEqual([7, 8]);
+    expectNothingExpunged();
+  });
+});
+
+describe('a Tencent server without MOVE gets COPY and a \\Deleted flag, never EXPUNGE', () => {
+  beforeEach(() => { server = makeServer({ capabilities: QQ_CAPS.filter(c => c !== 'MOVE') }); });
+
+  it('permanentDeleteMessage copies to Trash and flags the source', async () => {
+    expect(await mgr.permanentDeleteMessage(exmail, 7, 'Drafts')).toBe(true);
+    expect(sent('COPY')).toEqual([['COPY', [7], TRASH]]);
+    expect(sent('STORE +FLAGS')).toEqual([['STORE +FLAGS', '\\Deleted', '7']]);
+    expectNothingExpunged();
+  });
+
+  it('moveMessage (delete to Trash from INBOX, archive) does not run the COPY + EXPUNGE fallback', async () => {
+    await mgr.moveMessage(exmail, 8363, 'INBOX', TRASH);
+    expect(sent('COPY')).toEqual([['COPY', [8363], TRASH]]);
+    expectNothingExpunged();
+    expect(server.folders.INBOX.uids).toContain(2);
+  });
+
+  it('bulkMoveMessages does not either', async () => {
+    const r = await mgr.bulkMoveMessages(exmail, [8362, 8363], 'INBOX', TRASH);
+    expect(r.succeeded).toEqual([8362, 8363]);
+    expectNothingExpunged();
+    expect(server.folders.INBOX.uids).toContain(2);
+  });
+});
+
+describe('a Tencent delete from Trash is refused before anything is changed', () => {
+  const refused = { code: TRASH_DELETE_UNSUPPORTED };
+
+  it('permanentDeleteMessage', async () => {
+    await expect(mgr.permanentDeleteMessage(qq, 90, TRASH, { expectRow: row(TRASH, 90) })).rejects.toMatchObject(refused);
+    expect(server.folders[TRASH].uids).toEqual([90]);
+    expect(sent('STORE +FLAGS')).toEqual([]);
+    expectNothingExpunged();
+  });
+
+  it('bulkPermanentDelete', async () => {
+    await expect(mgr.bulkPermanentDelete(qq, [90], TRASH, { expectRows: new Map([[90, row(TRASH, 90)]]) })).rejects.toMatchObject(refused);
+    expect(server.folders[TRASH].uids).toEqual([90]);
+    expectNothingExpunged();
+  });
+
+  it('emptyFolder on Trash, which does not report the refusal as an empty folder', async () => {
+    await expect(mgr.emptyFolder(qq, TRASH)).rejects.toMatchObject(refused);
+    expect(server.folders[TRASH].uids).toEqual([90]);
+    expectNothingExpunged();
+  });
+
+  it('a folder only the folder table counts as Trash', async () => {
+    server = makeServer({ trashFlagged: false });
+    await expect(mgr.emptyFolder(qq, TRASH)).rejects.toMatchObject(refused);
+    expectNothingExpunged();
+  });
+});
+
+describe('other providers are unchanged', () => {
+  it('permanentDeleteMessage still expunges the uid', async () => {
+    expect(await mgr.permanentDeleteMessage(other, 90, TRASH, { expectRow: row(TRASH, 90) })).toBe(true);
+    expect(sent('UID EXPUNGE')).toEqual([['UID EXPUNGE', [90]]]);
+    expect(sent('UID MOVE')).toEqual([]);
+    expect(sent('LIST')).toEqual([]);
+  });
+
+  it('emptyFolder still expunges the folder', async () => {
+    await mgr.emptyFolder(other, TRASH);
+    expect(sent('UID EXPUNGE')).toEqual([['UID EXPUNGE', [90]]]);
+    expect(server.folders[TRASH].uids).toEqual([]);
+  });
+});

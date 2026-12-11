@@ -478,6 +478,7 @@
       "body": "Movido a la papelera.",
       "failTitle": "Error al eliminar",
       "failBody": "No se pudo eliminar el mensaje.",
+      "trashUnsupported": "QQ Mail no permite que MailFlow elimine correo de forma permanente. Vacía Mensajes eliminados en la versión web de QQ Mail.",
       "conversationTitle": "Conversación eliminada",
       "nothingFromAccount": "No hay nada de esta cuenta que eliminar en esta conversación"
     },

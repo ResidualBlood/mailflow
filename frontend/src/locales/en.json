@@ -478,6 +478,7 @@
       "body": "Removed.",
       "failTitle": "Delete failed",
       "failBody": "Could not delete message.",
+      "trashUnsupported": "QQ Mail does not let MailFlow delete mail permanently. Empty Deleted Messages in QQ Mail on the web.",
       "conversationTitle": "Conversation deleted",
       "nothingFromAccount": "Nothing from this account to delete in this conversation"
     },

@@ -10,6 +10,7 @@ import { isAccountInUnifiedInbox } from '../utils/unifiedInbox.js';
 import { shouldSyncFolder, folderSyncKey } from '../utils/folderSync.js';
 import { resolveThreadMessages } from '../utils/threadActions.js';
 import { keepDraftsApart } from '../utils/conversationActions.js';
+import { trashDeleteRefusalBody } from '../utils/trashDeleteRefusal.js';
 import { unreadDeltaByAccount } from '../utils/countSnapshots.js';
 import { createClaimQueue } from '../utils/listRefreshClaims.js';
 import ResumeStatus from './ResumeStatus.jsx';
@@ -1259,21 +1260,22 @@ function MailboxList() {
             addNotification({
               type: 'error',
               title: t('messageList.bulkDeleted.failTitle'),
-              body: t('messageList.bulkDeleted.failBody', { count: failedIds.length }),
+              body: trashDeleteRefusalBody(t, { result }) ?? t('messageList.bulkDeleted.failBody', { count: failedIds.length }),
             });
           }
         } else {
           await api.deleteMessage(ids[0] || visibleMessage.id);
           ids.forEach((id) => setCompletedDelete(id));
         }
-      } catch {
+      } catch (err) {
         ids.forEach((id) => clearDeleteGuard(id));
         useStore.getState().restoreMessages([visibleMessage]);
         if (unreadDelta > 0) incrementUnread(message.account_id, unreadDelta);
         addNotification({
           type: 'error',
           title: ids.length > 1 ? t('messageList.bulkDeleted.failTitle') : t('messageList.deleted.failTitle'),
-          body: ids.length > 1 ? t('messageList.bulkDeleted.failBody', { count: ids.length }) : t('messageList.deleted.failBody'),
+          body: trashDeleteRefusalBody(t, { err })
+            ?? (ids.length > 1 ? t('messageList.bulkDeleted.failBody', { count: ids.length }) : t('messageList.deleted.failBody')),
         });
       }
     }, UNDO_COMMIT_DELAY_MS);
@@ -1741,9 +1743,8 @@ function MailboxList() {
       results
         .filter(r => r.status === 'rejected')
         .forEach(r => console.error('Bulk delete failed:', r.reason?.message));
-      const deleted = results
-        .filter(r => r.status === 'fulfilled')
-        .flatMap(r => r.value.deleted ?? []);
+      const fulfilled = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+      const deleted = fulfilled.flatMap(r => r.deleted ?? []);
       const deletedSet = new Set(deleted);
       deleteIds.forEach(id => (deletedSet.has(id) ? setCompletedDelete(id) : clearDeleteGuard(id)));
       const failedIds = deleteIds.filter(id => !deletedSet.has(id));
@@ -1755,7 +1756,8 @@ function MailboxList() {
           const delta = rowUnread(msg);
           if (delta > 0) incrementUnread(msg.account_id, delta);
         });
-        addNotification({ type: 'error', title: t('messageList.bulkDeleted.failTitle'), body: t('messageList.bulkDeleted.failBody', { count: failedIds.length }) });
+        const refusal = trashDeleteRefusalBody(t, { result: { trashDeleteUnsupported: fulfilled.flatMap(r => r.trashDeleteUnsupported ?? []) } });
+        addNotification({ type: 'error', title: t('messageList.bulkDeleted.failTitle'), body: refusal ?? t('messageList.bulkDeleted.failBody', { count: failedIds.length }) });
       }
       if (useStore.getState().searchQuery.trim()) {
         setSearchReloadToken(token => token + 1);

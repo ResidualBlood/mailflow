@@ -478,6 +478,7 @@
       "body": "已移至废件箱。",
       "failTitle": "删除失败",
       "failBody": "无法删除此邮件。",
+      "trashUnsupported": "QQ 邮箱不支持在 MailFlow 里彻底删除。请在 QQ 邮箱网页版清空「已删除」。",
       "conversationTitle": "会话已删除",
       "nothingFromAccount": "此会话中没有此账户的邮件可删除"
     },

@@ -478,6 +478,7 @@
       "body": "Spostato nel Cestino.",
       "failTitle": "Eliminazione fallita",
       "failBody": "Impossibile eliminare il messaggio.",
+      "trashUnsupported": "QQ Mail non consente a MailFlow di eliminare definitivamente la posta. Svuota Messaggi eliminati nella versione web di QQ Mail.",
       "conversationTitle": "Conversazione eliminata",
       "nothingFromAccount": "Nessun messaggio di questo account da eliminare in questa conversazione"
     },

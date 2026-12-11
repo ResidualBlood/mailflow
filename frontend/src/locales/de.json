@@ -478,6 +478,7 @@
       "body": "In den Papierkorb verschoben.",
       "failTitle": "Löschen fehlgeschlagen",
       "failBody": "Nachricht konnte nicht gelöscht werden.",
+      "trashUnsupported": "QQ Mail lässt MailFlow keine E-Mails endgültig löschen. Leere „Gelöschte Nachrichten“ in der Weboberfläche von QQ Mail.",
       "conversationTitle": "Konversation gelöscht",
       "nothingFromAccount": "In dieser Konversation gibt es nichts von diesem Konto zu löschen"
     },

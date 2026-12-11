@@ -478,6 +478,7 @@
       "body": "Removida.",
       "failTitle": "Falha ao excluir",
       "failBody": "Não foi possível excluir a mensagem.",
+      "trashUnsupported": "O QQ Mail não permite que o MailFlow exclua e-mails permanentemente. Esvazie Mensagens excluídas na versão web do QQ Mail.",
       "conversationTitle": "Conversa excluída",
       "nothingFromAccount": "Nada desta conta para excluir nesta conversa"
     },

@@ -472,6 +472,7 @@
       "body": "제거됨.",
       "title": "메시지가 삭제되었습니다.",
       "failBody": "메시지를 삭제할 수 없습니다.",
+      "trashUnsupported": "QQ 메일에서는 MailFlow로 메일을 영구 삭제할 수 없습니다. QQ 메일 웹에서 삭제된 메일함을 비우세요.",
       "failTitle": "삭제 실패",
       "conversationTitle": "대화가 삭제되었습니다.",
       "nothingFromAccount": "이 대화에는 삭제할 이 계정의 메일이 없습니다."

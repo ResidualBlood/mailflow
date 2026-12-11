@@ -5,6 +5,7 @@ import { useStore } from '../store/index.js';
 import { useAccountFolders } from '../hooks/useAccountFolders.js';
 import { api } from '../utils/api.js';
 import { inboxShare, inboxMoveDelta } from '../utils/inboxBadge.js';
+import { trashDeleteRefusalBody } from '../utils/trashDeleteRefusal.js';
 import { formatMessageDateTime } from '../utils/formatDate.js';
 import { shortcutBus } from '../utils/shortcutBus.js';
 import { canHandlePaneShortcut } from '../utils/shortcutApplicability.js';
@@ -993,11 +994,11 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
       try {
         await api.deleteMessage(deleted.id);
         setCompletedDelete(deleted.id);
-      } catch {
+      } catch (err) {
         clearDeleteGuard(deleted.id);
         useStore.getState().restoreMessages([deleted]);
         if (unreadDelta > 0) incrementUnread(deleted.account_id, unreadDelta);
-        addNotification({ type: 'error', title: t('messageList.deleted.failTitle'), body: t('messageList.deleted.failBody') });
+        addNotification({ type: 'error', title: t('messageList.deleted.failTitle'), body: trashDeleteRefusalBody(t, { err }) ?? t('messageList.deleted.failBody') });
       }
     }, UNDO_COMMIT_DELAY_MS);
     addNotification({

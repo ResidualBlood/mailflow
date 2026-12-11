@@ -1,11 +1,11 @@
 import { notifyMessageRowsDeleted } from './messageRowsDeleted.js';
 import { FolderStatusMonitor, checkpointFolderStatus } from './folderStatus.js';
 import { extractImapError } from './imapError.js';
-import { recordUnfetchable, suppressedUids, clearUnfetchable, hasRealGap } from './unfetchableUids.js';
+import { recordUnfetchable, suppressedUids, clearUnfetchable, hasRealGap, UNFETCHABLE_ATTEMPT_THRESHOLD, UNFETCHABLE_RETRY_AFTER_MS } from './unfetchableUids.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ImapFlow } from 'imapflow';
 import { query } from './db.js';
-import { parseMessage, parseMailboxList, snippetFromBody, detectBulkFromParsedHeaders, ALIAS_FORWARDER_HEADERS, parseHeadersInput, headersToRawString, decodeMimeWords, enrichParsedMetadata, renderCalendarInvite, MAX_HEADER_FIELD } from './messageParser.js';
+import { parseMessage, parseMailboxList, envelopeFromHeaders, snippetFromBody, detectBulkFromParsedHeaders, ALIAS_FORWARDER_HEADERS, parseHeadersInput, headersToRawString, decodeMimeWords, enrichParsedMetadata, renderCalendarInvite, MAX_HEADER_FIELD } from './messageParser.js';
 import { headerIds, searchReplyDraftUids, draftFolderPaths } from './replyDraftLookup.js';
 import { classifyMessage, loadSocialDomains, getGlobalCategorizationEnabled } from './categorizer.js';
 import { pluginRegistry } from '../plugins/registry.js';
@@ -1717,8 +1717,46 @@ export async function countMissingInboxCopies(account, fetched) {
   return fetched.filter(m => !have.has(Number(m.uid))).length;
 }
 
+// Records the UIDs a backfill asked for and did not get, and says which ones that wrote off: from
+// then on they no longer count as missing, so the folder's count stays short of the server's.
+export async function noteUnfetchable(account, folder, uids, uidValidity) {
+  const writtenOff = await recordUnfetchable(account.id, folder, uids, uidValidity);
+  if (writtenOff.length) {
+    console.warn(`Backfill ${logAccount(account)}/${folder}: giving up on UID ${writtenOff.join(', ')}, which the server listed but did not hand over in ${UNFETCHABLE_ATTEMPT_THRESHOLD} attempts; not counted as missing for the next ${UNFETCHABLE_RETRY_AFTER_MS / 86400000} days`);
+  }
+}
+
+// The last thing asked of a message a FETCH left out: no ENVELOPE and no BODYSTRUCTURE, and the
+// header block as BODY.PEEK[HEADER] (imapflow's `headers: true`), which never sets \Seen.
+const HEADER_ONLY_QUERY = { uid: true, flags: true, internalDate: true, size: true, headers: true };
+
+// imapflow drops, without an error, a FETCH line it cannot parse. QQ sends such lines: it puts a
+// Message-ID like <1.JavaMail."a@b"@host> into ENVELOPE with its quotes unescaped. Messages a FETCH
+// left out (`ids`: UIDs, or sequence numbers when `uid` is false) are asked for again without
+// ENVELOPE, and the envelope is read from their own header block. A message the server gives no
+// header block for is still left out.
+async function* fetchFromHeaders(client, ids, { uid = true } = {}) {
+  for await (const msg of client.fetch(ids.join(','), HEADER_ONLY_QUERY, { uid })) {
+    if (!msg.headers?.length) continue;
+    yield { ...msg, envelope: envelopeFromHeaders(msg.headers), fromHeaderBlock: true };
+  }
+}
+
+// FETCH by sequence number, then the members of `expected` (sequence numbers) the answer left
+// out, from their header blocks.
+async function* fetchBySequence(client, range, fetchQuery, expected) {
+  const received = new Set();
+  for await (const msg of client.fetch(range, fetchQuery)) {
+    received.add(msg.seq);
+    yield msg;
+  }
+  const missing = expected.filter(seq => !received.has(seq));
+  if (missing.length) yield* fetchFromHeaders(client, missing, { uid: false });
+}
+
 // Some providers omit otherwise retrievable messages when optional BODYSTRUCTURE /
-// headers are requested. Retry only omitted UIDs with the minimum display metadata.
+// headers are requested. Retry only omitted UIDs with the minimum display metadata, and what
+// is still omitted from its header block (fetchFromHeaders).
 // Fully drain the first FETCH before issuing another command on the same connection.
 export async function* fetchBackfillBatch(client, uids, fetchQuery) {
   const requested = new Set(uids);
@@ -1732,6 +1770,13 @@ export async function* fetchBackfillBatch(client, uids, fetchQuery) {
   if (!missing.length) return;
   const retry = new Set(missing);
   for await (const msg of client.fetch(missing.join(','), { uid: true, flags: true, envelope: true }, { uid: true })) {
+    if (!retry.has(msg.uid) || received.has(msg.uid)) continue;
+    received.add(msg.uid);
+    yield msg;
+  }
+  const last = missing.filter(uid => !received.has(uid));
+  if (!last.length) return;
+  for await (const msg of fetchFromHeaders(client, last)) {
     if (!retry.has(msg.uid) || received.has(msg.uid)) continue;
     received.add(msg.uid);
     yield msg;
@@ -2144,14 +2189,14 @@ export function makeClientCfg(account, resolved, { enableIdle = false, disableAu
   return cfg;
 }
 
-// Messages above maxUid in the selected mailbox, as a sequence set: for a newMailBySequence
-// provider (Tencent), whose UID FETCH n:* leaves out mail that has just arrived while SEARCH sees
-// it. UIDs ascend with sequence numbers, so they are the mailbox's last messages, and a FETCH by
-// sequence number from the first of them returns every one. null when the SEARCH finds none.
-async function sequenceSetAboveUid(client, maxUid) {
+// The sequence numbers of the messages above maxUid in the selected mailbox: for a
+// newMailBySequence provider (Tencent), whose UID FETCH n:* leaves out mail that has just arrived
+// while SEARCH sees it. UIDs ascend with sequence numbers, so they are the mailbox's last messages,
+// and a FETCH by sequence number from the first of them returns every one.
+async function sequencesAboveUid(client, maxUid) {
   const seqs = await client.search({ uid: `${maxUid + 1}:*` });
   if (!Array.isArray(seqs)) throw new Error(`New-mail SEARCH returned ${seqs}`);
-  return seqs.length ? `${Math.min(...seqs)}:*` : null;
+  return seqs;
 }
 
 // The account's Junk folder: the one the server flags \Junk (SPECIAL-USE, or XLIST's \Spam as
@@ -2953,6 +2998,13 @@ function checkUidValidity(client, folder, expected) {
   throw Object.assign(new Error(`UIDVALIDITY of ${folder} is ${client.mailbox?.uidValidity}, the row has ${expected}`), { uidValidityMismatch: true });
 }
 
+// Mailbox attributes are case-insensitive (RFC 3501), and imapflow passes them on as the server
+// wrote them: QQ lists its parent folder as \NoSelect.
+function hasMailboxAttribute(mailbox, attribute) {
+  const wanted = attribute.toLowerCase();
+  return [...(mailbox?.flags || [])].some(flag => String(flag).toLowerCase() === wanted);
+}
+
 // On a noExpunge account (providers.js) a delete is a move to the server's Trash, and a delete from
 // Trash is refused with this code, before anything is sent: the server cleans its own Trash.
 export const TRASH_DELETE_UNSUPPORTED = 'trash_delete_unsupported';
@@ -2963,7 +3015,7 @@ export const TRASH_DELETE_UNSUPPORTED = 'trash_delete_unsupported';
 async function noExpungeTrash(client, account, folder) {
   const listed = await client.list();
   if (!Array.isArray(listed)) throw new Error('LIST failed, so the Trash folder is not known');
-  const trash = listed.find(b => b.specialUse === '\\Trash' && !b.flags?.has('\\Noselect'))?.path
+  const trash = listed.find(b => b.specialUse === '\\Trash' && !hasMailboxAttribute(b, '\\Noselect'))?.path
     ?? await resolveTrashFolder(account.id, account.folder_mappings);
   if (folder === trash || (await resolveAllTrashPaths(account.id, account.folder_mappings)).has(folder)) {
     throw Object.assign(new Error(`Not deleting from ${folder}: it is this account's Trash, which its server empties itself`), { code: TRASH_DELETE_UNSUPPORTED });
@@ -5083,7 +5135,7 @@ export class ImapManager {
         // \Noselect (e.g. Gmail's "[Gmail]" parent) and \NonExistent mailboxes cannot be
         // SELECTed. Persist that so role resolvers never route to them and the folder-mapping
         // UI can hide them — see migration 0047 and mailUtils.mappedFolderUsable.
-        const noSelect = !!(mb.flags && (mb.flags.has('\\Noselect') || mb.flags.has('\\NonExistent')));
+        const noSelect = hasMailboxAttribute(mb, '\\Noselect') || hasMailboxAttribute(mb, '\\NonExistent');
         await query(`
           INSERT INTO folders (account_id, path, name, delimiter, special_use, no_select)
           VALUES ($1, $2, $3, $4, $5, $6)
@@ -5536,7 +5588,11 @@ export class ImapManager {
               const arrival = !preexisting(parsed.uid) && parsed.uid > arrivalFloor && !parsed.isRead && deliveredRecently(msg);
               if (!parsed.isRead) {
                 newMessages.push({ ...parsed, id: result.rows[0].id, accountId: account.id, folder });
-                if (!preexisting(parsed.uid)) pushableIds.add(result.rows[0].id);
+                // A message taken in from its header block (fetchFromHeaders) at or below the UIDs
+                // this folder already held is old mail a FETCH had left out, filled in now: it is
+                // not announced. One above them has just arrived and is.
+                const filledIn = msg.fromHeaderBlock && parsed.uid <= arrivalFloor;
+                if (!preexisting(parsed.uid) && !filledIn) pushableIds.add(result.rows[0].id);
                 if (arrival && folder !== 'INBOX') otherArrivals.push(newMessages[newMessages.length - 1]);
               }
               const verdict = this.maybeClassifyNewMessage(account, result.rows[0].id, parsed, { notifySpam: arrival && folder === 'INBOX' });
@@ -5590,10 +5646,14 @@ export class ImapManager {
         // pass's job by this phase's own contract, never this fetch's.
         if (maxKnownUid > 0) {
           try {
-            const range = provider.newMailBySequence
-              ? await sequenceSetAboveUid(client, maxKnownUid)
-              : `${maxKnownUid + 1}:*`;
-            if (range) for await (const msg of client.fetch(range, fetchQuery, { uid: !provider.newMailBySequence })) {
+            let fetched;
+            if (provider.newMailBySequence) {
+              const seqs = await sequencesAboveUid(client, maxKnownUid);
+              fetched = seqs.length ? fetchBySequence(client, `${Math.min(...seqs)}:*`, fetchQuery, seqs) : [];
+            } else {
+              fetched = client.fetch(`${maxKnownUid + 1}:*`, fetchQuery, { uid: true });
+            }
+            for await (const msg of fetched) {
               if (msg.uid <= maxKnownUid) continue;
               await processMsg(msg);
             }
@@ -5684,7 +5744,9 @@ export class ImapManager {
               // below would only add a round trip, so everything takes the full-metadata
               // path directly.
               if (uidValidityChanged || maxKnownUid === 0) {
-                for await (const msg of client.fetch(phase2Range, fetchQuery)) {
+                const first = liveExists > limit ? liveExists - limit + 1 : 1;
+                const expected = Array.from({ length: Math.max(0, liveExists - first + 1) }, (_, i) => first + i);
+                for await (const msg of fetchBySequence(client, phase2Range, fetchQuery, expected)) {
                   await processMsg(msg);
                 }
                 return;
@@ -5714,7 +5776,7 @@ export class ImapManager {
               const cachedUids = new Set(cachedRows.map(r => Number(r.uid)));
               const missing = seen.filter(s => !cachedUids.has(s.uid)).map(s => s.uid);
               if (missing.length > 0) {
-                for await (const msg of client.fetch(missing.join(','), fetchQuery, { uid: true })) {
+                for await (const msg of fetchBackfillBatch(client, missing, fetchQuery)) {
                   await processMsg(msg);
                 }
               }
@@ -6302,7 +6364,7 @@ export class ImapManager {
           const refused = batch.filter(uid => !receivedUids.has(Number(uid))).map(Number);
           const returned = batch.filter(uid => receivedUids.has(Number(uid))).map(Number);
           try {
-            if (refused.length) await recordUnfetchable(account.id, folder, refused, bfClient.mailbox?.uidValidity);
+            if (refused.length) await noteUnfetchable(account, folder, refused, bfClient.mailbox?.uidValidity);
             if (returned.length) await clearUnfetchable(account.id, folder, returned);
           } catch (uErr) {
             // Bookkeeping must never fail a backfill that is otherwise working.
@@ -6349,7 +6411,7 @@ export class ImapManager {
             // Three in a row is the server refusing everything: the run ends, and the folder
             // check finds the gap again later.
             const [uid] = batch;
-            try { await recordUnfetchable(account.id, folder, [Number(uid)], bfUidValidity); }
+            try { await noteUnfetchable(account, folder, [Number(uid)], bfUidValidity); }
             catch (uErr) { console.warn(`Unfetchable bookkeeping failed for ${logAccount(account)}:`, uErr.message); }
             console.warn(`Backfill skipping UID ${uid} in ${logAccount(account)}/${folder}: the server refused it 3 times (${detail})`);
             if (++skippedInRow >= 3) throw new Error(`the server refused ${skippedInRow} messages in a row (${detail})`, { cause: err });

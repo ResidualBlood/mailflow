@@ -28,12 +28,15 @@ const BARE_URL = /https?:\/\/[^\s<>"'[\]（）「」【】《》，。；：！�
 const URL_TAIL = /[.,;:!?*]$/;
 
 function trimUrl(raw) {
+  // The address ends at a closing parenthesis that has no opening one in it, and what follows is text.
+  let depth = 0;
   let url = raw;
-  for (;;) {
-    if (URL_TAIL.test(url)) url = url.slice(0, -1);
-    else if (url.endsWith(')') && url.split(')').length > url.split('(').length) url = url.slice(0, -1);
-    else return url;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === '(') depth++;
+    else if (raw[i] === ')' && depth-- === 0) { url = raw.slice(0, i); break; }
   }
+  while (URL_TAIL.test(url)) url = url.slice(0, -1);
+  return url;
 }
 
 const safeHref = value => {

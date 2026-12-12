@@ -1876,3 +1876,48 @@ describe('an edit whose answer was lost', () => {
     expect(logs.warn).not.toHaveBeenCalledWith(expect.stringContaining('编辑结果未确认'));
   });
 });
+
+describe('the Bot API byte limit', () => {
+  const BYTES = 32768;
+  const bytes = text => Buffer.byteLength(text);
+  const action = { id: 'act-research', label: '研报解读', prompt: 'Explain.' };
+  const report = { ...mail, id: 'm2', subject: 'SPY weekly options', snippet: 'x' };
+  const refs = Array.from({ length: 40 }, (_, i) => `[Ref ${i + 1}](https://example.test/${'q'.repeat(900)})`).join('\n');
+  beforeEach(() => {
+    prefs.ai_actions = [action];
+    dests = [destination({ chat_id: '-1001234567890', message_thread_id: '77' })];
+    // Telegram refuses the text of a message over 32768 bytes before it reads any markup.
+    fetchMock.mockImplementation(async (url, init) => {
+      const body = JSON.parse(init.body);
+      if (typeof body.text === 'string' && bytes(body.text) > BYTES) return fail(400, { description: 'Bad Request: text is too long' });
+      return ok(fetchMock.mock.calls.length);
+    });
+    completeText.mockResolvedValue(refs);
+  });
+
+  it('delivers a link-heavy analysis whose markup is long though little of it shows', async () => {
+    vi.useFakeTimers();
+    const result = send([report], [[{ aiActionId: 'act-research', label: '研报' }]]);
+    await vi.runAllTimersAsync();
+    const { deliveries } = await result;
+    const posted = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body).text).filter(Boolean);
+    expect(posted.every(text => bytes(text) <= BYTES)).toBe(true);
+    expect(deliveries[0]).not.toHaveProperty('error');
+    expect(deliveries[0]).not.toHaveProperty('replyError');
+    const seen = new Set(posted.flatMap(text => [...text.matchAll(/>Ref (\d+)<\/a>/g)].map(m => m[1])));
+    expect(seen.size).toBe(40);
+    expect(posted.every(text => telegramHtmlProblem(text) === null)).toBe(true);
+  });
+
+  it('keeps every part of a split text under the byte limit, closing and reopening tags included', () => {
+    const html = `<b><a href="https://example.test/${'q'.repeat(900)}">${'link '.repeat(3)}</a></b>\n`.repeat(300);
+    const pieces = splitTelegramHtml(html, 3500);
+    expect(pieces.length).toBeGreaterThan(1);
+    for (const piece of pieces) {
+      expect(bytes(piece)).toBeLessThanOrEqual(BYTES - 512);
+      expect(telegramHtmlProblem(piece)).toBeNull();
+    }
+    for (const part of telegramParts(html, { language: 'zhCN' })) expect(bytes(part)).toBeLessThanOrEqual(BYTES);
+    for (const part of telegramParts(html, { split: false })) expect(bytes(part)).toBeLessThanOrEqual(BYTES);
+  });
+});

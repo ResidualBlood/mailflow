@@ -14,6 +14,10 @@ import { telegramExcerpt } from './telegramExcerpt.js';
 
 export const TELEGRAM_TEXT_LIMIT = 4096;
 export const SPLIT_AT = 3500;
+// The Bot API refuses a text over this many UTF-8 bytes before it reads any markup. A part is cut
+// at SPLIT_BYTES, which leaves room for the part and continuation marks added around it.
+export const TELEGRAM_TEXT_BYTES = 32768;
+export const SPLIT_BYTES = TELEGRAM_TEXT_BYTES - 768;
 export const PART_GAP_MS = 600;
 const SUMMARY_MAX_LEN = 200;
 // How much of a body the excerpt shows: what the stored snippet it replaces held. The destination's
@@ -145,14 +149,16 @@ const openTags = tags => tags.map(t => t.tag).join('');
 
 // Cuts at the last line break that fits, or anywhere between tokens when a single line is too
 // long, and closes the tags open at the cut and reopens them in the next piece, so each piece is
-// well-formed on its own. Lengths are the text Telegram shows, not the markup (see shownLength);
-// a tag or an entity is never cut.
-export function splitTelegramHtml(html, max = SPLIT_AT) {
+// well-formed on its own. A piece shows at most max characters (see shownLength; the markup does
+// not count) and is at most maxBytes of source, the tags that close and reopen it included; a tag
+// or an entity is never cut.
+export function splitTelegramHtml(html, max = SPLIT_AT, maxBytes = SPLIT_BYTES) {
   const pieces = [];
   let stack = [];
   let current = '';
   let prefix = 0;
   let shown = 0;
+  let bytes = 0;
   let cut = null;
   const flush = (at, tags, shownAtCut) => {
     pieces.push(current.slice(0, at).replace(/\n+$/, '') + closeTags(tags));
@@ -160,6 +166,7 @@ export function splitTelegramHtml(html, max = SPLIT_AT) {
     current = openTags(tags) + rest;
     prefix = openTags(tags).length;
     shown -= shownAtCut;
+    bytes = Buffer.byteLength(current);
     cut = null;
   };
   for (const match of String(html).matchAll(HTML_TOKEN)) {
@@ -167,12 +174,15 @@ export function splitTelegramHtml(html, max = SPLIT_AT) {
     let next = stack;
     if (name) next = closing ? stack.slice(0, -1) : [...stack, { name: name.toLowerCase(), tag: token }];
     const add = shownLength(token, name);
-    if (shown + add > max) {
+    const tokenBytes = Buffer.byteLength(token);
+    const over = () => shown + add > max || bytes + tokenBytes + Buffer.byteLength(closeTags(next)) > maxBytes;
+    if (over()) {
       if (cut && cut.at > prefix) flush(cut.at, cut.tags, cut.shown);
-      if (shown + add > max && current.length > prefix) flush(current.length, stack, shown);
+      if (over() && current.length > prefix) flush(current.length, stack, shown);
     }
     current += token;
     shown += add;
+    bytes += tokenBytes;
     stack = next;
     if (token === '\n') cut = { at: current.length, tags: stack, shown };
   }
@@ -182,7 +192,7 @@ export function splitTelegramHtml(html, max = SPLIT_AT) {
 
 export function telegramParts(html, { split = true, language } = {}) {
   if (!split) {
-    const [first, ...rest] = splitTelegramHtml(html, TELEGRAM_TEXT_LIMIT - 2);
+    const [first, ...rest] = splitTelegramHtml(html, TELEGRAM_TEXT_LIMIT - 2, TELEGRAM_TEXT_BYTES - 16);
     return [rest.length ? `${first}\n…` : first];
   }
   const pieces = splitTelegramHtml(html, SPLIT_AT);
@@ -904,6 +914,7 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
     let why;
     if (!whole || sent.length !== 1) why = 'the notification went out in parts';
     else if (visibleLength(merged) > TELEGRAM_TEXT_LIMIT) why = `it would show ${visibleLength(merged)} characters, over Telegram's limit of ${TELEGRAM_TEXT_LIMIT}`;
+    else if (Buffer.byteLength(merged) > TELEGRAM_TEXT_BYTES) why = `its markup would be ${Buffer.byteLength(merged)} bytes, over Telegram's limit of ${TELEGRAM_TEXT_BYTES}`;
     else {
       try {
         await sendTelegram(current.token, { chat_id: current.row.chat_id, message_id: sent[0].message_id, text: merged, parse_mode: 'HTML', link_preview_options: { is_disabled: true } },

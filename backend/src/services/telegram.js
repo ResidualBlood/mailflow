@@ -10,11 +10,15 @@ import { snippetFromBody } from './messageParser.js';
 import { composeHtmlToText } from './emailSanitizer.js';
 import { getMailEngine } from '../plugins/mailEngine.js';
 import { markdownToTelegramHtml, telegramHtmlToPlain } from './telegramMarkdown.js';
+import { telegramExcerpt } from './telegramExcerpt.js';
 
 export const TELEGRAM_TEXT_LIMIT = 4096;
 export const SPLIT_AT = 3500;
 export const PART_GAP_MS = 600;
 const SUMMARY_MAX_LEN = 200;
+// How much of a body the excerpt shows: what the stored snippet it replaces held. The destination's
+// excerpt length can only lower it.
+const EXCERPT_BODY_CHARS = 200;
 const LINE_SUMMARY_TIMEOUT_MS = 10_000;
 const AI_ACTION_CONTENT_MAX = 30_000;
 const MAX_ATTEMPTS = 3;
@@ -99,7 +103,8 @@ export function cleanAiText(raw) {
     .trim();
 }
 
-export function telegramMessage({ label, account, sender, subject, excerpt, excerptLength = 1500, code, warning, summary }) {
+// excerptHtml is an excerpt already made into Telegram HTML (see telegramExcerpt.js); it replaces excerpt.
+export function telegramMessage({ label, account, sender, subject, excerpt, excerptHtml, excerptLength = 1500, code, warning, summary }) {
   const lines = [];
   if (label) lines.push(`🏷 <b>${escapeHtml(flat(label, 60))}</b>`);
   lines.push(`📥 <b>${escapeHtml(flat(account || 'MailFlow', 200))}</b>`);
@@ -108,7 +113,8 @@ export function telegramMessage({ label, account, sender, subject, excerpt, exce
   if (code) lines.push(`🔑 <code>${escapeHtml(code)}</code>`);
   if (code && warning) lines.push(`⚠️ ${escapeHtml(flat(warning, 200))}`);
   if (summary) lines.push(`🤖 <i>${escapeHtml(flat(summary, 300))}</i>`);
-  if (excerpt && excerptLength > 0) lines.push('', `<blockquote>${escapeHtml(flat(excerpt, excerptLength))}</blockquote>`);
+  if (excerptHtml) lines.push('', `<blockquote>${excerptHtml}</blockquote>`);
+  else if (excerpt && excerptLength > 0) lines.push('', `<blockquote>${escapeHtml(flat(excerpt, excerptLength))}</blockquote>`);
   return lines.join('\n');
 }
 
@@ -552,9 +558,9 @@ async function fetchBody(row, ms) {
 }
 
 async function messageContent(message, row, fetchMs) {
-  if (row?.body_text || row?.body_html) return { text: bodyText({ text: row.body_text, html: row.body_html }), snippet: row.snippet };
+  if (row?.body_text || row?.body_html) return { text: bodyText({ text: row.body_text, html: row.body_html }), snippet: row.snippet, plain: row.body_text, html: row.body_html };
   const fetched = fetchMs > 0 && row?.uid && row.folder ? await fetchBody(row, fetchMs) : null;
-  if (fetched && (fetched.text || fetched.html)) return { text: bodyText(fetched), snippet: snippetFromBody(fetched.text, fetched.html) };
+  if (fetched && (fetched.text || fetched.html)) return { text: bodyText(fetched), snippet: snippetFromBody(fetched.text, fetched.html), plain: fetched.text, html: fetched.html };
   return { text: '', snippet: row?.snippet || message.snippet || '' };
 }
 
@@ -618,6 +624,13 @@ async function actionAnalysis(userId, language, mode, action, { subject, from, c
     return { title: action.label, text: cleaned, truncated };
   });
 }
+
+// The excerpt of a notification comes from the body, with its links; messages.snippet, a list
+// preview that drops them, is only the fallback when no body is at hand.
+const bodyExcerpt = (content, length) => telegramExcerpt(
+  { text: content.plain, html: content.html, snippet: content.snippet || content.text },
+  content.plain || content.html ? Math.min(length, EXCERPT_BODY_CHARS) : length,
+);
 
 const usable = row => !!(row?.enabled && row.bot_token && row.chat_id);
 const chatKey = row => `${String(row.chat_id).toLowerCase()}|${row.message_thread_id ?? ''}`;
@@ -814,7 +827,8 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
     return aiResults.get(key);
   };
 
-  const followUp = async (target, item, content, fields, sent) => {
+  // whole: the notification went out complete, as the one message that an edit can then replace.
+  const followUp = async (target, item, content, fields, sent, whole) => {
     const mode = aiMode(item.route);
     const text = content.text || content.snippet;
     if (mode === 'off' || !text) return {};
@@ -854,6 +868,33 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
       console.warn(`Telegram AI analysis for message ${alertMessages[item.index].id} not sent: destination ${target.row.id} was disabled, deleted or moved`);
       return {};
     }
+    // The notification itself is rewritten to carry the result, so each mail stays one message: the
+    // same header without the excerpt and the analysis under it, or, when the AI failed, the whole
+    // notification and the reason at its end. Message ids do not change under an edit, so the push
+    // record, mark-as-read and auto-archive keep working. What cannot be done that way (the text
+    // would pass Telegram's limit, the notification went out in parts, the edit failed) goes out
+    // as a reply to it, as before.
+    const messageId = alertMessages[item.index].id;
+    const merged = analysis.error
+      ? `${telegramMessage(fields)}\n\n${analysisMessage({ error: analysis.error, language })}`
+      : `${telegramMessage({ ...fields, excerpt: '', excerptHtml: '' })}\n\n${analysisMessage({ ...analysis, language })}`;
+    let why;
+    if (!whole || sent.length !== 1) why = 'the notification went out in parts';
+    else if (merged.length > TELEGRAM_TEXT_LIMIT) why = `it would be ${merged.length} characters, over Telegram's limit of ${TELEGRAM_TEXT_LIMIT}`;
+    else {
+      try {
+        await sendTelegram(current.token, { chat_id: current.row.chat_id, message_id: sent[0].message_id, text: merged, parse_mode: 'HTML', link_preview_options: { is_disabled: true } },
+          { method: 'editMessageText', check: stillCurrent(userId, current.row) });
+        return { edited: true };
+      } catch (err) {
+        if (err.cancelled) {
+          console.warn(`Telegram AI analysis for message ${messageId} not sent: destination ${current.row.id} was disabled, deleted or moved`);
+          return {};
+        }
+        why = `editing it failed: ${err.message}`;
+      }
+    }
+    console.warn(`Telegram AI analysis for message ${messageId} not merged into its notification (${why}); sending it as a reply`);
     const reply = await sendParts(current, analysisMessage({ ...analysis, language }), { parseMode: 'HTML', split: current.row.split_long, language, replyTo: sent[0].message_id, check: stillCurrent(userId, current.row) });
     if (reply.error) console.warn(`Telegram AI analysis to destination ${target.row.id} failed for user ${userId}: ${reply.error}`);
     return { replies: reply.sent, ...(reply.error ? { replyError: reply.error } : {}) };
@@ -865,7 +906,7 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
     const content = await contentOf(item.index);
     const fields = {
       label: item.route.label, account: accountName, sender: senders[item.index], subject: message.subject,
-      excerpt: content.snippet || content.text, excerptLength: row.excerpt_length, code: content.code,
+      excerptHtml: bodyExcerpt(content, row.excerpt_length), code: content.code,
     };
     const { sent, error, cancelled, status } = await sendParts(target, telegramMessage(fields),
       { parseMode: 'HTML', split: row.split_long, language, urgent: !!content.code, check: stillCurrent(userId, row) });
@@ -880,7 +921,7 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
       await recorded;
       return { ...result, refused: true };
     }
-    const ai = sent.length ? await followUp(target, item, content, fields, sent) : {};
+    const ai = sent.length ? await followUp(target, item, content, fields, sent, !error) : {};
     await Promise.all([recorded, marked, pushed]);
     return { ...result, ...ai };
   };

@@ -13,6 +13,7 @@ import { getMailEngine } from '../plugins/mailEngine.js';
 import { storeFetchedBody } from './messageBodyStore.js';
 import { aiLanguageInstruction } from './aiLanguage.js';
 import { telegramHtmlToPlain } from './telegramMarkdown.js';
+import { snippetFromBody } from './messageParser.js';
 import {
   clearTelegramAnnouncements, clearTelegramQueues, clip, cleanAiText, createDestination, deleteDestination, escapeHtml, extractVerificationCode, getTelegram, notifyTelegram, notifyTelegramJunk,
   PART_GAP_MS, redactTokens, sendTelegram, sendTelegramAlert, splitTelegramHtml, telegramMessage, telegramParts, TELEGRAM_TEXT_LIMIT, updateDestination,
@@ -303,11 +304,11 @@ describe('AI after the notification', () => {
     await vi.waitFor(() => expect(completeText).toHaveBeenCalledTimes(2));
     ai.release('Done.');
     await result;
-    expect(edits()).toHaveLength(1);
-    expect(messagesSent().filter(b => b.reply_parameters)).toHaveLength(1);
+    expect(edits()).toHaveLength(2);
+    expect(messagesSent().filter(b => b.reply_parameters)).toHaveLength(0);
   });
 
-  it('sends the analysis as a reply in the same topic when it is ready', async () => {
+  it('merges the analysis into the notification, in the same topic, when it is ready', async () => {
     dests = [destination({ chat_id: GROUP, message_thread_id: '7' })];
     loadAiConfig.mockResolvedValue({ autoSummary: { maxTokens: 3072, timeoutSeconds: 60 } });
     counting();
@@ -323,12 +324,15 @@ describe('AI after the notification', () => {
     expect(messages[1].content.startsWith(`${action.prompt}\n\n`)).toBe(true);
     expect(options.maxTokens).toBe(3072);
     ai.release('**核心观点**：看多 SPY\n- 支撑 590 & 阻力 <610>');
-    expect(await result).toEqual({ deliveries: [{ destinationId: DEFAULT_ID, messageId: 'm2', sent: [{ message_id: 1 }], replies: [{ message_id: 2 }] }] });
-    const reply = messagesSent()[1];
-    expect(reply).toMatchObject({ chat_id: GROUP, message_thread_id: 7, reply_parameters: { message_id: 1, allow_sending_without_reply: true } });
-    expect(reply.parse_mode).toBe('HTML');
-    expect(reply.text).toBe('🤖 <b>Research note</b>\n<b>核心观点</b>：看多 SPY\n• 支撑 590 &amp; 阻力 &lt;610&gt;');
-    expect(telegramHtmlProblem(reply.text)).toBeNull();
+    expect(await result).toEqual({ deliveries: [{ destinationId: DEFAULT_ID, messageId: 'm2', sent: [{ message_id: 1 }], edited: true }] });
+    expect(messagesSent()).toHaveLength(1);
+    const [edit] = edits();
+    expect(edit).toMatchObject({ chat_id: GROUP, message_id: 1, parse_mode: 'HTML' });
+    expect(edit.text).toBe([
+      '🏷 <b>VIP</b>', '📥 <b>Work &lt;me@work.example&gt;</b>', '👤 Alice &lt;alice@example.com&gt;', '✉️ <b>SPY weekly options</b>', '',
+      '🤖 <b>Research note</b>', '<b>核心观点</b>：看多 SPY', '• 支撑 590 &amp; 阻力 &lt;610&gt;',
+    ].join('\n'));
+    expect(telegramHtmlProblem(edit.text)).toBeNull();
   });
 
   describe('Markdown in an AI reply', () => {
@@ -339,7 +343,7 @@ describe('AI after the notification', () => {
     it.each(samples)('is sent as Telegram HTML, not as Markdown symbols (%s)', async (_, markdown) => {
       completeText.mockResolvedValue(markdown);
       await send([report], [[{ aiActionId: 'act-research' }]]);
-      const reply = messagesSent()[1];
+      const reply = edits()[0];
       expect(reply.parse_mode).toBe('HTML');
       expect(reply.text).not.toMatch(/###|^\s*\* |^---|\]\(http/m);
       expect(reply.text).toContain('•');
@@ -348,9 +352,12 @@ describe('AI after the notification', () => {
       expect(telegramHtmlProblem(reply.text)).toBeNull();
     });
 
+    // These three go through the reply, which is where an edit that failed ends up.
+    const editRefused = fail(400, { description: 'Bad Request: message to edit not found' });
+
     it('resends a reply Telegram cannot parse as plain text, with a warning', async () => {
       completeText.mockResolvedValue(samples[1][1]);
-      fetchMock.mockResolvedValueOnce(ok(1)).mockResolvedValueOnce(fail(400, refusal)).mockResolvedValue(ok(3));
+      fetchMock.mockResolvedValueOnce(ok(1)).mockResolvedValueOnce(editRefused).mockResolvedValueOnce(fail(400, refusal)).mockResolvedValue(ok(3));
       const result = await send([report], [[{ aiActionId: 'act-research' }]]);
       const [, tried, resent] = messagesSent();
       expect(tried.parse_mode).toBe('HTML');
@@ -366,7 +373,7 @@ describe('AI after the notification', () => {
 
     it('reports any other Telegram refusal as before, without a plain-text resend', async () => {
       completeText.mockResolvedValue(samples[1][1]);
-      fetchMock.mockResolvedValueOnce(ok(1)).mockResolvedValueOnce(fail(400, { description: 'Bad Request: message is too long' }));
+      fetchMock.mockResolvedValueOnce(ok(1)).mockResolvedValueOnce(editRefused).mockResolvedValueOnce(fail(400, { description: 'Bad Request: message is too long' }));
       const result = await send([report], [[{ aiActionId: 'act-research' }]]);
       expect(messagesSent()).toHaveLength(2);
       expect(result.deliveries[0].replyError).toBe('Telegram returned HTTP 400: Bad Request: message is too long');
@@ -374,7 +381,7 @@ describe('AI after the notification', () => {
 
     it('reports a refusal of the plain-text resend itself', async () => {
       completeText.mockResolvedValue(samples[1][1]);
-      fetchMock.mockResolvedValueOnce(ok(1)).mockResolvedValueOnce(fail(400, refusal)).mockResolvedValueOnce(fail(403, { description: 'Forbidden: bot was kicked' }));
+      fetchMock.mockResolvedValueOnce(ok(1)).mockResolvedValueOnce(editRefused).mockResolvedValueOnce(fail(400, refusal)).mockResolvedValueOnce(fail(403, { description: 'Forbidden: bot was kicked' }));
       const result = await send([report], [[{ aiActionId: 'act-research' }]]);
       expect(messagesSent()).toHaveLength(3);
       expect(result.deliveries[0].replyError).toBe('Telegram returned HTTP 403: Forbidden: bot was kicked');
@@ -385,10 +392,10 @@ describe('AI after the notification', () => {
     completeTextLimited.mockResolvedValue({ text: 'Thesis: long SPY', truncated: true });
     prefs.language = 'zhCN';
     await send([report], [[{ aiActionId: 'act-research' }]]);
-    expect(messagesSent()[1].text).toBe('🤖 <b>Research note</b>\nThesis: long SPY\n<i>（已截断）</i>');
+    expect(edits()[0].text.endsWith('🤖 <b>Research note</b>\nThesis: long SPY\n<i>（已截断）</i>')).toBe(true);
   });
 
-  it('replies with the reason when the analysis runs out of time', async () => {
+  it('adds the reason to the notification when the analysis runs out of time', async () => {
     vi.useFakeTimers();
     dests = [destination({ chat_id: GROUP, message_thread_id: '7' })];
     loadAiConfig.mockResolvedValue({ autoSummary: { maxTokens: 2048, timeoutSeconds: 45 } });
@@ -399,8 +406,9 @@ describe('AI after the notification', () => {
     expect(messagesSent()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
     await result;
-    expect(messagesSent()[1]).toMatchObject({ message_thread_id: 7, reply_parameters: { message_id: 1 } });
-    expect(messagesSent()[1].text).toBe('🤖 ⚠️ <i>AI analysis failed: AI analysis timed out after 45 s</i>');
+    expect(messagesSent()).toHaveLength(1);
+    expect(edits()[0]).toMatchObject({ chat_id: GROUP, message_id: 1 });
+    expect(edits()[0].text.endsWith('\n\n🤖 ⚠️ <i>AI analysis failed: AI analysis timed out after 45 s</i>')).toBe(true);
   });
 
   it('counts the AI access check against the time limit', async () => {
@@ -410,24 +418,26 @@ describe('AI after the notification', () => {
     const result = send([report], [[{ aiActionId: 'act-research' }]]);
     await vi.advanceTimersByTimeAsync(20_000);
     await result;
-    expect(messagesSent()[1].text).toContain('AI analysis timed out after 20 s');
+    expect(edits()[0].text).toContain('AI analysis timed out after 20 s');
   });
 
-  it('replies with the failure in the user\'s language when the provider fails', async () => {
+  it('adds the failure, in the user\'s language, to the notification when the provider fails', async () => {
     prefs.language = 'zhCN';
     counting();
     completeText.mockRejectedValue(new Error('provider down'));
     await send([report], [[{ aiActionId: 'act-research' }]]);
-    expect(messagesSent()[1].text).toBe('🤖 ⚠️ <i>AI 解读失败：provider down</i>');
+    expect(messagesSent()).toHaveLength(1);
+    expect(edits()[0].text).toContain('<blockquote>SPY 600C into CPI, support 590</blockquote>');
+    expect(edits()[0].text.endsWith('\n\n🤖 ⚠️ <i>AI 解读失败：provider down</i>')).toBe(true);
   });
 
-  it('replies that AI is unavailable only when the rule turned it on', async () => {
+  it('says AI is unavailable only when the rule turned it on', async () => {
     getUserAiAccess.mockResolvedValue({ status: { enabled: true, features: {} }, allowed: false });
     await send([report], [[{ aiActionId: 'act-research' }]]);
     expect(messagesSent()).toHaveLength(1);
     fetchMock.mockClear();
     await send([report], [[{ aiActionId: 'act-research', ai: 'on' }]]);
-    expect(messagesSent()[1].text).toContain('AI analysis failed: AI is not available to this user');
+    expect(edits()[0].text).toContain('AI analysis failed: AI is not available to this user');
     expect(completeText).not.toHaveBeenCalled();
   });
 
@@ -437,12 +447,12 @@ describe('AI after the notification', () => {
     completeText.mockImplementation(messages => promptOf([messages]).includes('SPY') ? slow.promise : Promise.resolve('Quick one.'));
     const other = { ...mail, id: 'm4', subject: 'Earnings', snippet: 'Revenue up' };
     const result = send([report, other], [[{ aiActionId: 'act-research' }], [{ aiActionId: 'act-research' }]]);
-    await vi.waitFor(() => expect(messagesSent().filter(b => b.reply_parameters)).toHaveLength(1));
-    const anchor = messagesSent().find(b => !b.reply_parameters && b.text.includes('Earnings'));
-    expect(anchor).toBeTruthy();
+    await vi.waitFor(() => expect(edits()).toHaveLength(1));
+    expect(edits()[0].text).toContain('Quick one.');
     slow.release('Slow one.');
     await result;
-    expect(messagesSent().filter(b => b.reply_parameters)).toHaveLength(2);
+    expect(edits()).toHaveLength(2);
+    expect(edits()[1].text).toContain('Slow one.');
   });
 
   it('drops an analysis whose destination was disabled while it ran', async () => {
@@ -545,18 +555,19 @@ describe('second review', () => {
     expect(edits()).toHaveLength(1);
   });
 
-  it('drops a queued analysis reply once its destination is disabled during a 429', async () => {
+  it('drops a queued analysis edit once its destination is disabled during a 429, without sending it as a reply', async () => {
     vi.useFakeTimers();
     prefs.ai_actions = [action];
-    fetchMock.mockImplementation(async (_url, init) => (JSON.parse(init.body).reply_parameters && messagesSent().filter(b => b.reply_parameters).length === 1
-      ? fail(429, { parameters: { retry_after: 30 } }) : ok()));
+    fetchMock.mockImplementation(async url => (url.endsWith('/editMessageText') && edits().length === 1 ? fail(429, { parameters: { retry_after: 30 } }) : ok()));
     const result = send([mail], [[{ aiActionId: 'act-research' }]]);
     await vi.advanceTimersByTimeAsync(0);
-    expect(messagesSent().filter(b => b.reply_parameters)).toHaveLength(1);
+    expect(edits()).toHaveLength(1);
     row = destination({ enabled: false });
     await vi.advanceTimersByTimeAsync(30_000);
     await result;
-    expect(messagesSent().filter(b => b.reply_parameters)).toHaveLength(1);
+    expect(edits()).toHaveLength(1);
+    expect(messagesSent()).toHaveLength(1);
+    expect(logs.warn).toHaveBeenCalledWith(`Telegram AI analysis for message m1 not sent: destination ${DEFAULT_ID} was disabled, deleted or moved`);
   });
 
   it('starts AI without waiting for the delivery status to be saved', async () => {
@@ -603,6 +614,8 @@ describe('failures and rate limits', () => {
     await vi.runAllTimersAsync();
     await result;
     expect(messagesSent().find(b => b.reply_parameters)).toMatchObject({ reply_parameters: { message_id: 41 } });
+    expect(edits()).toEqual([]);
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('not merged into its notification (the notification went out in parts)'));
   });
 
   it('holds every send of a bot after a 429, in any topic, and sends them all once it passes', async () => {
@@ -927,16 +940,17 @@ describe('verification code destination', () => {
       expect(messagesSent()[0].text.split('\n')[0]).toBe('🏷 <b>公司</b>');
       expect(messagesSent()[0].text).toContain('<code>482913</code>');
     });
-    it('follows the rule\'s AI: an AI action replies in the code topic', async () => {
+    it('follows the rule\'s AI: an AI action edits the code topic notification', async () => {
       prefs.ai_actions = [action];
       counting();
       completeText.mockResolvedValue('A research note.');
       await send([mail], [[{ destinationId: VIP, label: '研报', ai: 'on', aiActionId: action.id }]]);
       const sent = messagesSent();
-      expect(sent.map(b => b.message_thread_id)).toEqual([9, 9]);
+      expect(sent.map(b => b.message_thread_id)).toEqual([9]);
       expect(sent[0].text.split('\n')[0]).toBe('🏷 <b>研报</b>');
-      expect(sent[1]).toMatchObject({ reply_parameters: { message_id: 1 } });
-      expect(sent[1].text).toContain('A research note.');
+      expect(edits()).toHaveLength(1);
+      expect(edits()[0]).toMatchObject({ message_id: 1 });
+      expect(edits()[0].text).toContain('A research note.');
     });
     it('sends it to the rule\'s topic once instead when the code topic refuses it for good', async () => {
       fetchMock.mockImplementation(async (url, init) => (JSON.parse(init.body).message_thread_id === 9
@@ -1612,5 +1626,144 @@ describe('where a push was accepted', () => {
     const { deliveries } = await send([plain(1)]);
     expect(deliveries).toEqual([expect.objectContaining({ messageId: 'p1', sent: [{ message_id: 1 }] })]);
     expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('db down'));
+  });
+});
+
+describe('one message per AI-analysed mail', () => {
+  const action = { id: 'act-research', label: '研报解读', prompt: 'Explain.' };
+  const report = { ...mail, id: 'm2', subject: 'SPY weekly options', snippet: 'SPY 600C into CPI, support 590' };
+  const html = '<p>SPY 600C into CPI, support 590. <a href="https://research.example.test/feed">Live feed</a></p>';
+  const route = [[{ aiActionId: 'act-research', label: '研报' }]];
+  beforeEach(() => {
+    prefs.ai_actions = [action];
+    bodies = [{ id: 'm2', body_text: 'SPY 600C into CPI, support 590. Live feed https://research.example.test/feed', body_html: html, snippet: report.snippet }];
+    counting();
+  });
+
+  it('sends the excerpt first, then turns that message into its header and the analysis', async () => {
+    const ai = pending();
+    completeText.mockReturnValue(ai.promise);
+    const result = send([report], route);
+    await vi.waitFor(() => expect(completeText).toHaveBeenCalled());
+    expect(messagesSent()).toHaveLength(1);
+    expect(messagesSent()[0].text).toContain('<blockquote>SPY 600C into CPI, support 590. <a href="https://research.example.test/feed">Live feed</a></blockquote>');
+    expect(edits()).toEqual([]);
+    ai.release('**核心观点**：看多');
+    await result;
+    expect(messagesSent()).toHaveLength(1);
+    expect(edits()).toHaveLength(1);
+    expect(edits()[0]).toMatchObject({ chat_id: '42', message_id: 1, parse_mode: 'HTML' });
+    expect(edits()[0].text).toBe([
+      '🏷 <b>研报</b>', '📥 <b>Work &lt;me@work.example&gt;</b>', '👤 Alice &lt;alice@example.com&gt;', '✉️ <b>SPY weekly options</b>', '',
+      '🤖 <b>研报解读</b>', '<b>核心观点</b>：看多',
+    ].join('\n'));
+    expect(edits()[0].text).not.toContain('blockquote');
+  });
+
+  it('keeps the message id, so the push record, mark-as-read and auto-archive still find the mail', async () => {
+    engine.markReadAfterPush = vi.fn().mockResolvedValue(undefined);
+    dests = [destination({ mark_read_after_push: true, archive_after_days: 30 })];
+    const result = await send([report], route);
+    expect(result.deliveries).toEqual([{ destinationId: DEFAULT_ID, messageId: 'm2', sent: [{ message_id: 1 }], edited: true }]);
+    expect(edits()[0].message_id).toBe(1);
+    expect(query.mock.calls.filter(([sql]) => sql.includes('INSERT INTO telegram_pushes')).map(([, params]) => params)).toEqual([['m2', DEFAULT_ID]]);
+    expect(engine.markReadAfterPush.mock.calls.map(([id]) => id)).toEqual(['m2']);
+  });
+
+  it('sends the analysis as a reply, with a warning, when the merged text would pass the limit', async () => {
+    completeText.mockResolvedValue(`${'行情点评，'.repeat(40)}\n`.repeat(30));
+    const result = await send([report], route);
+    expect(edits()).toEqual([]);
+    const [notice, ...rest] = messagesSent();
+    expect(notice.text).toContain('<blockquote>');
+    expect(rest.length).toBeGreaterThan(0);
+    expect(rest.every(b => b.reply_parameters.message_id === 1)).toBe(true);
+    expect(result.deliveries[0].replies).toHaveLength(rest.length);
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringMatching(/^Telegram AI analysis for message m2 not merged into its notification \(it would be \d+ characters, over Telegram's limit of 4096\); sending it as a reply$/));
+  });
+
+  it('sends the analysis as a reply, with a warning, when the edit fails, and leaves the notification as it was', async () => {
+    fetchMock.mockImplementation(async url => (url.endsWith('/editMessageText') ? fail(400, { description: 'Bad Request: message can\'t be edited' }) : ok(fetchMock.mock.calls.length)));
+    completeText.mockResolvedValue('核心观点：看多');
+    const result = await send([report], route);
+    expect(edits()).toHaveLength(1);
+    const [notice, reply] = messagesSent();
+    expect(notice.text).toContain('<blockquote>');
+    expect(reply).toMatchObject({ reply_parameters: { message_id: 1 }, text: '🤖 <b>研报解读</b>\n核心观点：看多' });
+    expect(result.deliveries[0]).toMatchObject({ messageId: 'm2', replies: [{ message_id: 3 }] });
+    expect(result.deliveries[0]).not.toHaveProperty('edited');
+    expect(logs.warn).toHaveBeenCalledWith("Telegram AI analysis for message m2 not merged into its notification (editing it failed: Telegram returned HTTP 400: Bad Request: message can't be edited); sending it as a reply");
+  });
+
+  it('keeps the excerpt and adds the reason at its end when the AI fails', async () => {
+    completeText.mockRejectedValue(new Error('provider down'));
+    await send([report], route);
+    expect(messagesSent()).toHaveLength(1);
+    expect(edits()).toHaveLength(1);
+    expect(edits()[0].text).toBe([
+      '🏷 <b>研报</b>', '📥 <b>Work &lt;me@work.example&gt;</b>', '👤 Alice &lt;alice@example.com&gt;', '✉️ <b>SPY weekly options</b>', '',
+      '<blockquote>SPY 600C into CPI, support 590. <a href="https://research.example.test/feed">Live feed</a></blockquote>', '',
+      '🤖 ⚠️ <i>AI analysis failed: provider down</i>',
+    ].join('\n'));
+    expect(telegramHtmlProblem(edits()[0].text)).toBeNull();
+  });
+
+  it('falls back to the failure reply when that edit fails too', async () => {
+    fetchMock.mockImplementation(async url => (url.endsWith('/editMessageText') ? fail(400) : ok(fetchMock.mock.calls.length)));
+    completeText.mockRejectedValue(new Error('provider down'));
+    await send([report], route);
+    expect(messagesSent()[1]).toMatchObject({ reply_parameters: { message_id: 1 }, text: '🤖 ⚠️ <i>AI analysis failed: provider down</i>' });
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('not merged into its notification (editing it failed'));
+  });
+
+  it('leaves a destination without an AI action as it was: the excerpt, no edit, no reply', async () => {
+    await send([report], [[{ ai: 'off', label: '其他' }]]);
+    expect(messagesSent()).toHaveLength(1);
+    expect(edits()).toEqual([]);
+    expect(completeText).not.toHaveBeenCalled();
+    expect(messagesSent()[0].text).toContain('<blockquote>');
+  });
+});
+
+describe('excerpt from the body', () => {
+  const read = name => readFileSync(new URL(`./__fixtures__/telegram-format/${name}`, import.meta.url), 'utf8');
+  beforeEach(() => { getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false }); });
+
+  it('keeps the link of a plain-text mail that the stored snippet lost', async () => {
+    const text = read('company-password.txt');
+    const snippet = snippetFromBody(text, '');
+    bodies = [{ id: 'm1', body_text: text, body_html: null, snippet }];
+    await send([{ ...mail, subject: '【公司系统】登录密码现在可以自己修改了', snippet }]);
+    const sent = messagesSent()[0].text;
+    expect(snippet).toContain('1. 打开 ，用户名');
+    expect(sent).toContain('1. 打开 <a href="https://auth.example.test">https://auth.example.test</a> ，用户名 user01');
+    expect(sent).not.toContain('打开 ，');
+    expect(telegramHtmlProblem(sent)).toBeNull();
+  });
+
+  it.each(['redmine-update', 'gitea-comment'])('shows %s from its HTML, without Markdown symbols', async name => {
+    const text = read(`${name}.txt`);
+    const htmlBody = read(`${name}.html`);
+    const snippet = snippetFromBody(text, htmlBody);
+    bodies = [{ id: 'm1', body_text: text, body_html: htmlBody, snippet }];
+    await send([{ ...mail, snippet }]);
+    const quote = messagesSent()[0].text.split('<blockquote>')[1];
+    expect(quote).toBeTruthy();
+    expect(quote).not.toMatch(/#{2}|\*/);
+    expect(quote.length).toBeLessThan(900);
+    expect(telegramHtmlProblem(messagesSent()[0].text)).toBeNull();
+  });
+
+  it('shows a body excerpt of at most 200 characters, as the snippet did, and honours a shorter destination length', async () => {
+    bodies = [{ id: 'm1', body_text: 'word '.repeat(300), body_html: null, snippet: 'x' }];
+    await send([mail]);
+    const shown = text => text.split('<blockquote>')[1].replace('</blockquote>', '');
+    expect(shown(messagesSent()[0].text)).toHaveLength(200);
+    dests = [destination({ excerpt_length: 50 })];
+    await send([mail]);
+    expect(shown(messagesSent()[1].text)).toHaveLength(50);
+    dests = [destination({ excerpt_length: 0 })];
+    await send([mail]);
+    expect(messagesSent()[2].text).not.toContain('blockquote');
   });
 });

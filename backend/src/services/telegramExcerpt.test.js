@@ -101,3 +101,40 @@ describe('fallbacks and limits', () => {
     expect(renderExcerpt([{ text: 'abcdef' }], 4)).toBe('abc…');
   });
 });
+
+describe('addresses in text/plain', () => {
+  const hrefs = text => [...telegramExcerpt({ text }, 300).matchAll(/<a href="([^"]*)">([^<]*)<\/a>/g)].map(m => [m[1], m[2]]);
+
+  it('keeps an underscore that ends the address', () => {
+    expect(telegramExcerpt({ text: 'Open https://example.test/reset?code=abc_ now' }, 200))
+      .toBe('Open <a href="https://example.test/reset?code=abc_">https://example.test/reset?code=abc_</a> now');
+  });
+
+  it('keeps a pair of parentheses inside the address and drops only an unpaired outer one', () => {
+    expect(hrefs('Open https://example.test/wiki/Product_(2026) now')).toEqual([['https://example.test/wiki/Product_(2026)', 'https://example.test/wiki/Product_(2026)']]);
+    expect(hrefs('(see https://example.test/a)')).toEqual([['https://example.test/a', 'https://example.test/a']]);
+    expect(hrefs('(see https://example.test/wiki/Product_(2026)).')).toEqual([['https://example.test/wiki/Product_(2026)', 'https://example.test/wiki/Product_(2026)']]);
+  });
+
+  it('still leaves sentence punctuation out of the address', () => {
+    expect(hrefs('Go to https://example.test/a, or https://example.test/b.')).toEqual([['https://example.test/a', 'https://example.test/a'], ['https://example.test/b', 'https://example.test/b']]);
+  });
+});
+
+describe('links and what is around them', () => {
+  it('keeps the spaces at the edge of a link label', () => {
+    expect(telegramExcerpt({ html: '<p>See<a href="https://example.test/a"> the report </a>now.</p>' }, 200))
+      .toBe('See <a href="https://example.test/a">the report</a> now.');
+  });
+
+  it('leaves out a first link that does not fit, whole, instead of showing half its label', () => {
+    const out = telegramExcerpt({ text: 'https://example.test/path is the original link' }, 10);
+    expect(out).toBe('…');
+  });
+
+  it('brings back nothing that was filtered out of a body that was fetched', () => {
+    expect(telegramExcerpt({ html: '<span hidden>HIDDEN CONTENT</span>', snippet: 'HIDDEN CONTENT' }, 200)).toBe('');
+    expect(telegramExcerpt({ html: '<a href="https://example.test/web">View online</a>', snippet: 'View online' }, 200)).toBe('');
+    expect(telegramExcerpt({ text: '', html: '<img src="x">', snippet: 'old snippet' }, 200)).toBe('');
+  });
+});

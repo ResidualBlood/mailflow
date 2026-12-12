@@ -1853,7 +1853,7 @@
       "autoSummary": "Akcje AI w powiadomieniach",
       "autoSummaryMaxTokens": "Limit wyjścia akcji AI (tokeny)",
       "autoSummaryTimeout": "Limit czasu (sekundy)",
-      "autoSummaryHint": "Dotyczy reguł skrzynki odbiorczej uruchamiających akcję AI dla powiadomienia Telegram. Powiadomienie wychodzi od razu, a analiza przychodzi później jako odpowiedź; jeśli nie będzie gotowa w limicie czasu, odpowiedź poinformuje o niepowodzeniu. Podsumowania w jednym wierszu zachowują własne krótkie limity."
+      "autoSummaryHint": "Dotyczy reguł skrzynki odbiorczej uruchamiających akcję AI dla powiadomienia Telegram. Powiadomienie wychodzi od razu, a analiza zwykle przepisuje je w miejscu; jeśli się nie mieści lub przepisanie się nie uda, przychodzi jako odpowiedź. Jeśli nie będzie gotowa w limicie czasu, zamiast niej zostanie zapisane niepowodzenie. Podsumowania w jednym wierszu zachowują własne krótkie limity."
     },
     "aiActions": {
       "description": "Utwórz własne działania AI. Pojawią się w menu AI podczas czytania wiadomości, obok działania „Podsumuj”. Monit każdego działania zostanie zastosowany do treści wiadomości.",

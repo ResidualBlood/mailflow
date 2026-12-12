@@ -1834,7 +1834,7 @@
       "autoSummary": "AI actions in notifications",
       "autoSummaryMaxTokens": "Output limit for AI actions (tokens)",
       "autoSummaryTimeout": "Time limit (seconds)",
-      "autoSummaryHint": "Applies when an inbox rule runs an AI action for a Telegram notification. The notification goes out at once and the analysis follows as a reply; if it is not ready within the time limit, the reply says it failed. One-line summaries keep their own short limits."
+      "autoSummaryHint": "Applies when an inbox rule runs an AI action for a Telegram notification. The notification goes out at once and the analysis usually rewrites it in place; when it does not fit or the rewrite fails, it follows as a reply. If it is not ready within the time limit, the failure is noted instead. One-line summaries keep their own short limits."
     },
     "aiActions": {
       "description": "Create your own AI actions. They appear in the AI menu when reading a message, alongside Summarize. Each action's prompt is applied to the message content.",

@@ -23,8 +23,18 @@ const MAX_LINKS = 3;
 // The "view this mail in a browser" link that many newsletters open with says nothing about the mail.
 const BOILERPLATE_LINK = /^(?:online version|view (?:this (?:e-?mail|message|newsletter) )?(?:online|in (?:your |a )?(?:web )?browser|as a web ?page)|read (?:it )?online|open in (?:your )?browser|(?:having )?trouble (?:viewing|reading|displaying) (?:this )?(?:e-?mail|message)\??|click here to view (?:this )?(?:e-?mail|message)(?: online| in (?:your )?browser)?|在浏览器中(?:查看|打开)|网页版)[\s.:!>»→-]*$/i;
 const invisible = new RegExp(INVISIBLE_CHARS_RE.source, 'g');
-const BARE_URL = /https?:\/\/[^\s<>"'()[\]（）「」【】《》，。；：！？、]+/gi;
-const URL_TAIL = /[.,;:!?*_]+$/;
+// Parentheses are part of an address (wiki/Product_(2026)); only an unpaired closing one is not.
+const BARE_URL = /https?:\/\/[^\s<>"'[\]（）「」【】《》，。；：！？、]+/gi;
+const URL_TAIL = /[.,;:!?*]$/;
+
+function trimUrl(raw) {
+  let url = raw;
+  for (;;) {
+    if (URL_TAIL.test(url)) url = url.slice(0, -1);
+    else if (url.endsWith(')') && url.split(')').length > url.split('(').length) url = url.slice(0, -1);
+    else return url;
+  }
+}
 
 const safeHref = value => {
   const href = String(value || '').trim();
@@ -74,11 +84,11 @@ export function htmlExcerptRuns(html, budget) {
       if (hidden) { hidden--; return; }
       if (skip) return;
       if (link && --link.depth === 0) {
-        const text = link.text.replace(/\s+/g, ' ').trim();
+        const text = link.text.replace(/\s+/g, ' ');
         const href = link.href;
         link = null;
         const leading = !runs.some(r => r.text.trim());
-        if (text && !(leading && BOILERPLATE_LINK.test(text))) pushRun(runs, href ? { text, href } : { text });
+        if (text.trim() && !(leading && BOILERPLATE_LINK.test(text.trim()))) pushRun(runs, href ? { text, href } : { text });
       }
       if (!INLINE_TAGS.has(name)) space();
     },
@@ -94,7 +104,7 @@ export function htmlExcerptRuns(html, budget) {
     for (let i = 0; i < source.length && !done; i += CHUNK) parser.write(source.slice(i, i + CHUNK));
     parser.end();
   } catch { /* keep what was read before a parser error */ }
-  if (link?.text.trim()) pushRun(runs, link.href ? { text: link.text.replace(/\s+/g, ' ').trim(), href: link.href } : { text: link.text });
+  if (link?.text.trim()) pushRun(runs, link.href ? { text: link.text.replace(/\s+/g, ' '), href: link.href } : { text: link.text });
   return runs;
 }
 
@@ -104,7 +114,7 @@ export function plainExcerptRuns(text) {
   const source = String(text).replace(invisible, '').slice(0, HTML_SCAN_LIMIT);
   let at = 0;
   for (const match of source.matchAll(BARE_URL)) {
-    const url = match[0].replace(URL_TAIL, '');
+    const url = trimUrl(match[0]);
     if (match.index > at) pushRun(runs, { text: source.slice(at, match.index) });
     const href = safeHref(url);
     pushRun(runs, href ? { text: url, href } : { text: url });
@@ -137,13 +147,13 @@ function flatten(runs) {
 }
 
 // The excerpt as Telegram HTML, at most max characters of shown text. Where the cut falls inside
-// a link, the link is left out of the excerpt unless it opens it, so a link is never half there.
+// a link, the link is left out whole, so a link is never half there.
 export function renderExcerpt(runs, max) {
   let { text, links } = flatten(runs);
   if (text.length > max) {
     let cut = Math.max(0, max - 1);
     const inside = links.find(l => l.start < cut && cut < l.end);
-    if (inside && inside.start > 0) cut = inside.start;
+    if (inside) cut = inside.start;
     if (/[\uD800-\uDBFF]$/.test(text.slice(0, cut))) cut--;
     text = `${text.slice(0, cut).trimEnd()}…`;
     links = links.filter(l => l.start < cut).map(l => ({ ...l, end: Math.min(l.end, cut) }));
@@ -159,15 +169,16 @@ export function renderExcerpt(runs, max) {
 }
 
 // body: { text (text/plain), html, snippet }. Returns Telegram HTML, '' when there is nothing.
+// The snippet is for a mail whose body is not at hand. Once a body was read and nothing visible is
+// left in it (a hidden preheader, a lone "view online" link), the excerpt is empty: the snippet or
+// the body as plain text would bring back what was just left out.
 export function telegramExcerpt({ text, html, snippet }, max) {
   if (max <= 0) return '';
   if (html) {
     const out = renderExcerpt(htmlExcerptRuns(html, max), max);
     if (out) return out;
   }
-  if (text) {
-    const out = renderExcerpt(plainExcerptRuns(text), max);
-    if (out) return out;
-  }
+  if (text) return renderExcerpt(plainExcerptRuns(text), max);
+  if (html) return '';
   return renderExcerpt([{ text: snippet || '' }], max);
 }

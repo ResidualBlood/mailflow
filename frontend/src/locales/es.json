@@ -1834,7 +1834,7 @@
       "autoSummary": "Acciones de IA en notificaciones",
       "autoSummaryMaxTokens": "Límite de salida de las acciones de IA (tokens)",
       "autoSummaryTimeout": "Límite de tiempo (segundos)",
-      "autoSummaryHint": "Se aplica cuando una regla de bandeja de entrada ejecuta una acción de IA para una notificación de Telegram. La notificación sale de inmediato y el análisis llega después como respuesta; si no está listo dentro del límite de tiempo, la respuesta indica que falló. Los resúmenes de una línea mantienen sus propios límites cortos."
+      "autoSummaryHint": "Se aplica cuando una regla de bandeja de entrada ejecuta una acción de IA para una notificación de Telegram. La notificación sale de inmediato y el análisis normalmente la reescribe en su lugar; si no cabe o la reescritura falla, llega como respuesta. Si no está listo dentro del límite de tiempo, se indica el fallo. Los resúmenes de una línea mantienen sus propios límites cortos."
     },
     "aiActions": {
       "description": "Crea tus propias acciones de IA. Aparecen en el menú de IA al leer un mensaje, junto a Resumir. El prompt de cada acción se aplica al contenido del mensaje.",

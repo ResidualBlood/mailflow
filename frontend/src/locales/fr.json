@@ -1834,7 +1834,7 @@
       "autoSummary": "Actions IA dans les notifications",
       "autoSummaryMaxTokens": "Limite de sortie des actions IA (jetons)",
       "autoSummaryTimeout": "Délai maximal (secondes)",
-      "autoSummaryHint": "S’applique quand une règle de réception exécute une action IA pour une notification Telegram. La notification part aussitôt et l’analyse suit en réponse ; si elle n’est pas prête dans le délai, la réponse signale l’échec. Les résumés en une ligne gardent leurs propres limites courtes."
+      "autoSummaryHint": "S’applique quand une règle de réception exécute une action IA pour une notification Telegram. La notification part aussitôt et l’analyse la réécrit en général sur place ; si elle n’y tient pas ou si la réécriture échoue, elle suit en réponse. Si elle n’est pas prête dans le délai, l’échec est signalé à la place. Les résumés en une ligne gardent leurs propres limites courtes."
     },
     "aiActions": {
       "description": "Créez vos propres actions IA. Elles apparaissent dans le menu IA lors de la lecture d'un message, à côté de Résumer. Le prompt de chaque action est appliqué au contenu du message.",

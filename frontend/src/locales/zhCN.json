@@ -1834,7 +1834,7 @@
       "autoSummary": "通知里的 AI 解读",
       "autoSummaryMaxTokens": "AI 动作输出上限（tokens）",
       "autoSummaryTimeout": "时间上限（秒）",
-      "autoSummaryHint": "用于收件箱规则为 Telegram 通知运行 AI 动作。通知会立即发出，解读完成后以回复的形式补发；超过时间上限仍未完成，回复会说明解读失败。一行摘要保持自己的较短上限。"
+      "autoSummaryHint": "用于收件箱规则为 Telegram 通知运行 AI 动作。通知会立即发出，解读完成后通常直接改写原通知，放不下或改写失败时作为回复补发；超过时间上限仍未完成，会说明解读失败。一行摘要保持自己的较短上限。"
     },
     "aiActions": {
       "description": "创建你自己的 AI 操作。它们会在阅读邮件时出现在 AI 菜单中，与“摘要”并列。每个操作的提示词会应用于邮件内容。",

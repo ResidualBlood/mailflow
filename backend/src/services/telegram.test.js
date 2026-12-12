@@ -16,7 +16,7 @@ import { telegramHtmlToPlain } from './telegramMarkdown.js';
 import { snippetFromBody } from './messageParser.js';
 import {
   clearTelegramAnnouncements, clearTelegramQueues, clip, cleanAiText, createDestination, deleteDestination, escapeHtml, extractVerificationCode, getTelegram, notifyTelegram, notifyTelegramJunk,
-  PART_GAP_MS, redactTokens, sendTelegram, sendTelegramAlert, splitTelegramHtml, telegramMessage, telegramParts, TELEGRAM_TEXT_LIMIT, updateDestination,
+  PART_GAP_MS, redactTokens, sendTelegram, sendTelegramAlert, splitTelegramHtml, telegramMessage, telegramParts, TELEGRAM_TEXT_LIMIT, updateDestination, visibleLength,
 } from './telegram.js';
 
 const completeText = vi.fn();
@@ -579,13 +579,15 @@ describe('second review', () => {
 });
 
 describe('failures and rate limits', () => {
+  // A header wide enough that, with a 3000-character excerpt, the notification passes the 3500 where it is split.
+  const wide = { subject: 'S'.repeat(400), fromName: 'N'.repeat(280) };
   const longAnalysis = Array.from({ length: 120 }, (_, i) => `第 ${i + 1} 行：SPY <支撑> & 阻力，**要点** ${'数据'.repeat(20)}`).join('\n');
   const second = { ...mail, id: 'm9', subject: 'Second mail', snippet: 'Lunch on Friday?' };
 
   it('keeps the parts already sent when a later part is refused, and still delivers the next mail', async () => {
     vi.useFakeTimers();
     getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
-    const long = { ...mail, subject: 'Long one', snippet: longAnalysis };
+    const long = { ...mail, ...wide, snippet: longAnalysis };
     dests = [destination({ excerpt_length: 3000 })];
     let n = 0;
     fetchMock.mockImplementation(async (_url, init) => {
@@ -610,7 +612,7 @@ describe('failures and rate limits', () => {
     completeText.mockResolvedValue('Short analysis.');
     fetchMock.mockImplementation(async (_url, init) => JSON.parse(init.body).text.startsWith('<i>Part 2</i>')
       ? fail(400) : ok(41));
-    const result = send([{ ...mail, snippet: longAnalysis }], [[{ aiActionId: 'a' }]]);
+    const result = send([{ ...mail, ...wide, snippet: longAnalysis }], [[{ aiActionId: 'a' }]]);
     await vi.runAllTimersAsync();
     await result;
     expect(messagesSent().find(b => b.reply_parameters)).toMatchObject({ reply_parameters: { message_id: 41 } });
@@ -769,7 +771,7 @@ describe('long messages', () => {
     const [, ...replies] = messagesSent();
     expect(replies.every(b => b.message_thread_id === 77 && b.reply_parameters.message_id === 1)).toBe(true);
     replies.map(b => b.text).forEach((text, i, texts) => {
-      expect(text.length).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
+      expect(visibleLength(text)).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
       expect(telegramHtmlProblem(text)).toBeNull();
       if (i < texts.length - 1) expect(text.endsWith('\n<i>(continued)</i>')).toBe(true);
       if (i > 0) expect(text.startsWith(`<i>Part ${i + 1}</i>\n`)).toBe(true);
@@ -787,7 +789,7 @@ describe('long messages', () => {
     const pieces = splitTelegramHtml(html, 1000);
     expect(pieces.length).toBeGreaterThan(5);
     for (const piece of pieces) {
-      expect(piece.length).toBeLessThanOrEqual(1000);
+      expect(visibleLength(piece)).toBeLessThanOrEqual(1000);
       expect(telegramHtmlProblem(piece)).toBeNull();
     }
     expect(pieces.join('').replace(/<\/?[a-z]+>/g, '')).toBe(html.replace(/<\/?[a-z]+>/g, '').replace(/\n/g, ''));
@@ -806,7 +808,7 @@ describe('long messages', () => {
     await send([mail], [[{ aiActionId: 'a' }]]);
     expect(messagesSent()).toHaveLength(2);
     const reply = messagesSent()[1].text;
-    expect(reply.length).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
+    expect(visibleLength(reply)).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
     expect(reply.endsWith('\n…')).toBe(true);
     expect(telegramHtmlProblem(reply)).toBeNull();
   });
@@ -1421,6 +1423,7 @@ describe('deleting a destination', () => {
 });
 
 describe('mark read after push', () => {
+  const wide = { subject: 'S'.repeat(400), fromName: 'N'.repeat(280) };
   const GROUP = '-1001234567890';
   const CODES = '00000000-0000-4000-8000-0000000000c1';
   const JUNK = '00000000-0000-4000-8000-0000000000d1';
@@ -1455,7 +1458,7 @@ describe('mark read after push', () => {
     vi.useFakeTimers();
     dests = [destination({ mark_read_after_push: true, excerpt_length: 3000 })];
     fetchMock.mockResolvedValueOnce(ok(1)).mockResolvedValue(fail(400));
-    const result = send([{ ...plain(1), snippet: '&'.repeat(3000) }]);
+    const result = send([{ ...plain(1), ...wide, snippet: '&'.repeat(3000) }]);
     await vi.runAllTimersAsync();
     const [delivery] = (await result).deliveries;
     expect(delivery.sent).toHaveLength(1);
@@ -1679,7 +1682,7 @@ describe('one message per AI-analysed mail', () => {
     expect(rest.length).toBeGreaterThan(0);
     expect(rest.every(b => b.reply_parameters.message_id === 1)).toBe(true);
     expect(result.deliveries[0].replies).toHaveLength(rest.length);
-    expect(logs.warn).toHaveBeenCalledWith(expect.stringMatching(/^Telegram AI analysis for message m2 not merged into its notification \(it would be \d+ characters, over Telegram's limit of 4096\); sending it as a reply$/));
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringMatching(/^Telegram AI analysis for message m2 not merged into its notification \(it would show \d+ characters, over Telegram's limit of 4096\); sending it as a reply$/));
   });
 
   it('sends the analysis as a reply, with a warning, when the edit fails, and leaves the notification as it was', async () => {
@@ -1765,5 +1768,111 @@ describe('excerpt from the body', () => {
     dests = [destination({ excerpt_length: 0 })];
     await send([mail]);
     expect(messagesSent()[2].text).not.toContain('blockquote');
+  });
+});
+
+describe('length counted as Telegram counts it', () => {
+  const visible = html => html.replace(/<[^>]+>/g, '').replace(/&(?:amp|lt|gt|quot);/g, 'x').length; // measured separately from the code under test
+  const action = { id: 'act-research', label: '研报解读', prompt: 'Explain.' };
+  const report = { ...mail, id: 'm2', subject: 'SPY weekly options', snippet: 'x' };
+  const route = [[{ aiActionId: 'act-research', label: '研报' }]];
+  const linkBody = query => `<p>${[1, 2, 3].map(n => `<a href="https://example.test/${n}?${query}">Ref ${n}</a>`).join(' ')}</p>`;
+  beforeEach(() => { prefs.ai_actions = [action]; counting(); });
+
+  it('sends a short notification with long links as one message, and merges a short analysis into it', async () => {
+    bodies = [{ id: 'm2', body_text: null, body_html: linkBody(`${'a=1&'.repeat(140)}b=2`), snippet: 'x' }];
+    completeText.mockResolvedValue('短解读');
+    await send([report], route);
+    expect(messagesSent()).toHaveLength(1);
+    expect(messagesSent()[0].text.match(/<a href=/g)).toHaveLength(3);
+    expect(edits()).toHaveLength(1);
+    expect(edits()[0].text).toContain('短解读');
+  });
+
+  it('keeps every link of the excerpt when the destination does not split', async () => {
+    dests = [destination({ split_long: false })];
+    bodies = [{ id: 'm2', body_text: null, body_html: linkBody(`${'x&'.repeat(280)}y`), snippet: 'x' }];
+    prefs.ai_actions = [];
+    await send([report], [[{ ai: 'off' }]]);
+    const text = messagesSent()[0].text;
+    expect(text.match(/<a href=/g)).toHaveLength(3);
+    expect(text).toContain('Ref 1</a> <a href=');
+    expect(text).not.toMatch(/…<\/blockquote>/);
+  });
+
+  it('merges an analysis whose markup is long but whose visible text fits', async () => {
+    dests = [destination({ split_long: false })];
+    completeText.mockResolvedValue('A & B, '.repeat(400));
+    const result = await send([report], route);
+    expect(edits()).toHaveLength(1);
+    expect(visible(edits()[0].text)).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
+    expect(edits()[0].text.match(/A &amp; B,/g)).toHaveLength(400);
+    expect(messagesSent()).toHaveLength(1);
+    expect(result.deliveries[0].edited).toBe(true);
+  });
+
+  it('cuts parts by what Telegram shows, not by the markup or entities', () => {
+    const html = `<b>${'A &amp; B, '.repeat(900)}</b>\n${'<a href="https://example.test/x?q=1&amp;r=2">link</a> '.repeat(300)}`;
+    const pieces = splitTelegramHtml(html, 3500);
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(pieces.length).toBeLessThan(5);
+    expect(visibleLength('a &amp; &#128512; <b>😀</b>\n')).toBe(1 + 1 + 1 + 1 + 2 + 1 + 2 + 1);
+    for (const piece of pieces) {
+      expect(visible(piece)).toBeLessThanOrEqual(3500);
+      expect(telegramHtmlProblem(piece)).toBeNull();
+    }
+    expect(telegramParts(`<a href="https://example.test/${'q'.repeat(2000)}">x</a> short`)).toHaveLength(1);
+  });
+});
+
+describe('an edit whose answer was lost', () => {
+  const action = { id: 'act-research', label: '研报解读', prompt: 'Explain.' };
+  const report = { ...mail, id: 'm2', subject: 'SPY weekly options', snippet: 'SPY 600C' };
+  const route = [[{ aiActionId: 'act-research', label: '研报' }]];
+  const timeout = () => Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+  beforeEach(() => { prefs.ai_actions = [action]; completeText.mockResolvedValue('核心观点：看多'); vi.useFakeTimers(); });
+  const run = async () => {
+    const result = send([report], route);
+    await vi.runAllTimersAsync();
+    return result;
+  };
+  const respond = editAnswers => {
+    let n = 0;
+    fetchMock.mockImplementation(async url => {
+      if (!url.endsWith('/editMessageText')) return ok(fetchMock.mock.calls.length);
+      const answer = editAnswers[Math.min(n++, editAnswers.length - 1)];
+      if (answer === 'timeout') throw timeout();
+      return answer;
+    });
+  };
+  const notModified = () => fail(400, { description: 'Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message' });
+
+  it('counts "message is not modified" after a timeout as the edit having happened, and sends no reply', async () => {
+    respond(['timeout', notModified()]);
+    const result = await run();
+    expect(edits()).toHaveLength(2);
+    expect(messagesSent()).toHaveLength(1);
+    expect(result.deliveries[0]).toMatchObject({ edited: true });
+    expect(result.deliveries[0]).not.toHaveProperty('replies');
+    expect(logs.warn).not.toHaveBeenCalledWith(expect.stringContaining('not merged into its notification'));
+  });
+
+  it('sends the analysis as a reply, saying the edit is unconfirmed, when every attempt only timed out or failed on the server', async () => {
+    respond(['timeout', fail(502), 'timeout']);
+    const result = await run();
+    expect(edits()).toHaveLength(3);
+    expect(messagesSent()).toHaveLength(2);
+    expect(messagesSent()[1]).toMatchObject({ reply_parameters: { message_id: 1 }, text: '🤖 <b>研报解读</b>\n核心观点：看多' });
+    expect(result.deliveries[0].replies).toHaveLength(1);
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('编辑结果未确认'));
+  });
+
+  it('still sends a reply, without the unconfirmed note, when Telegram refused the edit outright', async () => {
+    respond([fail(400, { description: "Bad Request: message can't be edited" })]);
+    await run();
+    expect(edits()).toHaveLength(1);
+    expect(messagesSent()).toHaveLength(2);
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('not merged into its notification'));
+    expect(logs.warn).not.toHaveBeenCalledWith(expect.stringContaining('编辑结果未确认'));
   });
 });

@@ -124,36 +124,57 @@ export function analysisMessage({ title, text, truncated, error, language }) {
 }
 
 const HTML_TOKEN = /<(\/?)([a-z][a-z0-9-]*)[^>]*>|&#?[a-z0-9]+;|[\uD800-\uDBFF][\uDC00-\uDFFF]|[\s\S]/gi;
+// What Telegram counts against its limit is the text it shows once the markup is parsed: a tag
+// counts nothing and an entity one character (two for a character outside the BMP).
+const shownLength = (token, name) => {
+  if (name) return 0;
+  const numeric = /^&#(x[0-9a-f]+|\d+);$/i.exec(token);
+  if (numeric) {
+    const code = numeric[1][0].toLowerCase() === 'x' ? parseInt(numeric[1].slice(1), 16) : Number(numeric[1]);
+    return code > 0xFFFF ? 2 : 1;
+  }
+  return token.startsWith('&') && token.length > 1 ? 1 : token.length;
+};
+export function visibleLength(html) {
+  let length = 0;
+  for (const [token, , name] of String(html).matchAll(HTML_TOKEN)) length += shownLength(token, name);
+  return length;
+}
 const closeTags = tags => tags.map(t => `</${t.name}>`).reverse().join('');
 const openTags = tags => tags.map(t => t.tag).join('');
 
 // Cuts at the last line break that fits, or anywhere between tokens when a single line is too
 // long, and closes the tags open at the cut and reopens them in the next piece, so each piece is
-// well-formed on its own. Lengths include the markup.
+// well-formed on its own. Lengths are the text Telegram shows, not the markup (see shownLength);
+// a tag or an entity is never cut.
 export function splitTelegramHtml(html, max = SPLIT_AT) {
   const pieces = [];
   let stack = [];
   let current = '';
   let prefix = 0;
+  let shown = 0;
   let cut = null;
-  const flush = (at, tags) => {
+  const flush = (at, tags, shownAtCut) => {
     pieces.push(current.slice(0, at).replace(/\n+$/, '') + closeTags(tags));
     const rest = current.slice(at).replace(/^\n+/, '');
     current = openTags(tags) + rest;
     prefix = openTags(tags).length;
+    shown -= shownAtCut;
     cut = null;
   };
   for (const match of String(html).matchAll(HTML_TOKEN)) {
     const [token, closing, name] = match;
     let next = stack;
     if (name) next = closing ? stack.slice(0, -1) : [...stack, { name: name.toLowerCase(), tag: token }];
-    if (current.length + token.length + closeTags(next).length > max) {
-      if (cut && cut.at > prefix) flush(cut.at, cut.tags);
-      if (current.length + token.length + closeTags(next).length > max && current.length > prefix) flush(current.length, stack);
+    const add = shownLength(token, name);
+    if (shown + add > max) {
+      if (cut && cut.at > prefix) flush(cut.at, cut.tags, cut.shown);
+      if (shown + add > max && current.length > prefix) flush(current.length, stack, shown);
     }
     current += token;
+    shown += add;
     stack = next;
-    if (token === '\n') cut = { at: current.length, tags: stack };
+    if (token === '\n') cut = { at: current.length, tags: stack, shown };
   }
   if (current.length > prefix || !pieces.length) pieces.push(current + closeTags(stack));
   return pieces;
@@ -228,7 +249,8 @@ async function drain(token, queue) {
         queue.pausedUntil = Date.now() + 1000 * job.attempt;
         queue.jobs.unshift(job);
       } else {
-        job.reject(Object.assign(new Error(outcome.error), outcome.status ? { status: outcome.status } : {}));
+        // Out of attempts on a timeout, a transport error or a 5xx: the request may well have been carried out.
+        job.reject(Object.assign(new Error(outcome.error), outcome.status ? { status: outcome.status } : { unconfirmed: true }));
       }
     }
   } finally {
@@ -460,6 +482,7 @@ async function recordDelivery(id, revision, error) {
 const chatFields = row => ({ chat_id: row.chat_id, ...(row.message_thread_id == null ? {} : { message_thread_id: Number(row.message_thread_id) }) });
 
 const CANNOT_PARSE = /can't parse entities/i;
+const NOT_MODIFIED = /message is not modified/i;
 
 async function sendParts({ row, token }, text, { parseMode, split = true, language, replyTo, urgent = false, check } = {}) {
   const parts = parseMode ? telegramParts(text, { split, language }) : [clip(text, TELEGRAM_TEXT_LIMIT)];
@@ -880,7 +903,7 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
       : `${telegramMessage({ ...fields, excerpt: '', excerptHtml: '' })}\n\n${analysisMessage({ ...analysis, language })}`;
     let why;
     if (!whole || sent.length !== 1) why = 'the notification went out in parts';
-    else if (merged.length > TELEGRAM_TEXT_LIMIT) why = `it would be ${merged.length} characters, over Telegram's limit of ${TELEGRAM_TEXT_LIMIT}`;
+    else if (visibleLength(merged) > TELEGRAM_TEXT_LIMIT) why = `it would show ${visibleLength(merged)} characters, over Telegram's limit of ${TELEGRAM_TEXT_LIMIT}`;
     else {
       try {
         await sendTelegram(current.token, { chat_id: current.row.chat_id, message_id: sent[0].message_id, text: merged, parse_mode: 'HTML', link_preview_options: { is_disabled: true } },
@@ -891,7 +914,10 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
           console.warn(`Telegram AI analysis for message ${messageId} not sent: destination ${current.row.id} was disabled, deleted or moved`);
           return {};
         }
-        why = `editing it failed: ${err.message}`;
+        // Telegram answers an edit that changes nothing with this, which is what a retry gets after
+        // an answer that was lost: the first attempt did happen.
+        if (err.status === 400 && NOT_MODIFIED.test(err.message)) return { edited: true };
+        why = `editing it failed: ${err.message}${err.unconfirmed ? ' (the edit result is unconfirmed, 编辑结果未确认; a reply may repeat it)' : ''}`;
       }
     }
     console.warn(`Telegram AI analysis for message ${messageId} not merged into its notification (${why}); sending it as a reply`);

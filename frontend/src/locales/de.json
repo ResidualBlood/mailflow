@@ -1740,7 +1740,7 @@
       "autoSummary": "KI-Aktionen in Benachrichtigungen",
       "autoSummaryMaxTokens": "Ausgabelimit für KI-Aktionen (Tokens)",
       "autoSummaryTimeout": "Zeitlimit (Sekunden)",
-      "autoSummaryHint": "Gilt, wenn eine Posteingangsregel eine KI-Aktion für eine Telegram-Benachrichtigung ausführt. Die Benachrichtigung geht sofort raus, die Auswertung folgt als Antwort; ist sie im Zeitlimit nicht fertig, meldet die Antwort den Fehlschlag. Einzeilige Zusammenfassungen behalten ihre eigenen kurzen Limits."
+      "autoSummaryHint": "Gilt, wenn eine Posteingangsregel eine KI-Aktion für eine Telegram-Benachrichtigung ausführt. Die Benachrichtigung geht sofort raus, die Auswertung ersetzt sie in der Regel an Ort und Stelle; passt sie nicht hinein oder schlägt das Umschreiben fehl, folgt sie als Antwort. Ist sie im Zeitlimit nicht fertig, wird stattdessen der Fehlschlag vermerkt. Einzeilige Zusammenfassungen behalten ihre eigenen kurzen Limits."
     },
     "aiActions": {
       "description": "Erstellen Sie eigene KI-Aktionen. Sie erscheinen beim Lesen einer Nachricht im KI-Menü neben „Zusammenfassen“. Der Prompt jeder Aktion wird auf den Nachrichteninhalt angewendet.",

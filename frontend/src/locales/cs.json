@@ -2371,7 +2371,7 @@
       "autoSummary": "Akce AI v upozorněních",
       "autoSummaryMaxTokens": "Limit výstupu akcí AI (tokeny)",
       "autoSummaryTimeout": "Časový limit (sekundy)",
-      "autoSummaryHint": "Platí, když pravidlo doručené pošty spouští akci AI pro upozornění v Telegramu. Upozornění odejde hned a rozbor přijde později jako odpověď; pokud nebude hotový v časovém limitu, odpověď oznámí selhání. Jednořádková shrnutí si ponechávají vlastní krátké limity."
+      "autoSummaryHint": "Platí, když pravidlo doručené pošty spouští akci AI pro upozornění v Telegramu. Upozornění odejde hned a rozbor ho obvykle přepíše na místě; pokud se nevejde nebo přepsání selže, přijde jako odpověď. Pokud nebude hotový v časovém limitu, uvede se místo něj selhání. Jednořádková shrnutí si ponechávají vlastní krátké limity."
     },
     "aiActions": {
       "description": "Vytvořte si vlastní akce AI. Při čtení zprávy se zobrazí v nabídce AI vedle možnosti Shrnout. Pokyn každé akce se použije na obsah zprávy.",

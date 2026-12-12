@@ -116,6 +116,11 @@ describe('addresses in text/plain', () => {
     expect(hrefs('(see https://example.test/wiki/Product_(2026)).')).toEqual([['https://example.test/wiki/Product_(2026)', 'https://example.test/wiki/Product_(2026)']]);
   });
 
+  it('ends the address at an unpaired closing parenthesis, not at the end of the word', () => {
+    expect(hrefs('See (https://example.test/a),then continue')).toEqual([['https://example.test/a', 'https://example.test/a']]);
+    expect(hrefs('See (https://example.test/wiki/Product_(2026)),then continue')).toEqual([['https://example.test/wiki/Product_(2026)', 'https://example.test/wiki/Product_(2026)']]);
+  });
+
   it('still leaves sentence punctuation out of the address', () => {
     expect(hrefs('Go to https://example.test/a, or https://example.test/b.')).toEqual([['https://example.test/a', 'https://example.test/a'], ['https://example.test/b', 'https://example.test/b']]);
   });

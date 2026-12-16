@@ -24,6 +24,8 @@ import { applyReadGuard } from '../utils/pendingReads.js';
 import { applyDeleteGuard } from '../utils/pendingDeletes.js';
 import { ActionBtn, ArchiveIcon, MoveIcon, SnoozeIcon, SpamIcon, PrintIcon, TrashIcon, useShortcutTitle } from './MessageActions.jsx';
 import { PluginSlot } from '../plugins/PluginSlot.jsx';
+import { shortcutBus } from '../utils/shortcutBus.js';
+import { topOpenMessageWindow } from '../utils/messageHotkeys.js';
 
 // What the reader is told when an action finds nothing to take (runAction below). In the unified
 // inbox, which has no "this account" to speak of, only Spam and Snooze can: keepDraftsApart and
@@ -242,6 +244,31 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
     if (!taken) sayNothingTaken(name);
   };
 
+  // The spam shortcut with no rows selected (#793): this bar's Spam, for the whole conversation, as
+  // the single-message pane's shortcut runs its own Spam button. A message window on top takes it.
+  const moveButtonRef = useRef(null);
+  const spamShortcutRef = useRef(null);
+  spamShortcutRef.current = () => runAction('spam', spamThread);
+  // And the move shortcut (#849): this bar's Move picker, under its button.
+  const moveShortcutRef = useRef(null);
+  moveShortcutRef.current = () => {
+    if (picker?.view === 'move') return;
+    const button = moveButtonRef.current;
+    if (button) openPicker({ currentTarget: button }, 'move');
+  };
+  useEffect(() => {
+    if (!selectedHere) return;
+    const onTop = () => Boolean(topOpenMessageWindow(useStore.getState()));
+    const onMarkSpam = () => { if (!onTop()) spamShortcutRef.current(); };
+    const onMoveToFolder = () => { if (!onTop()) moveShortcutRef.current(); };
+    shortcutBus.on('markSpamOpen', onMarkSpam);
+    shortcutBus.on('moveToFolderOpen', onMoveToFolder);
+    return () => {
+      shortcutBus.off('markSpamOpen', onMarkSpam);
+      shortcutBus.off('moveToFolderOpen', onMoveToFolder);
+    };
+  }, [selectedHere]);
+
   // A flag change on one card: the pane's copy of the thread and the list's copy both change.
   const updateConversationMessage = (id, patch) => {
     setMessages(prev => prev.map(message => (message.id === id ? { ...message, ...patch } : message)));
@@ -357,7 +384,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
         <ActionBtn onClick={() => runAction('archive', archiveThread)} label={t('message.archive')} title={withShortcut(t('message.archive'), 'archive')} touch={isMobile}>
           <ArchiveIcon />
         </ActionBtn>
-        <ActionBtn onClick={e => openPicker(e, 'move')} label={t('contextMenu.moveToFolder')} touch={isMobile} popup expanded={picker?.view === 'move'}>
+        <ActionBtn btnRef={moveButtonRef} onClick={e => openPicker(e, 'move')} label={t('contextMenu.moveToFolder')} title={withShortcut(t('contextMenu.moveToFolder'), 'moveToFolder')} touch={isMobile} popup expanded={picker?.view === 'move'}>
           <MoveIcon />
         </ActionBtn>
         <ActionBtn onClick={e => openPicker(e, 'snooze')} label={t('contextMenu.snooze.label')} touch={isMobile} popup expanded={picker?.view === 'snooze'}>
@@ -365,7 +392,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
         </ActionBtn>
         {!hasBackBar && headerMessage && <PluginSlot name="message-header-meta" ctx={headerContext} />}
         <div style={{ flex: 1 }} />
-        <ActionBtn onClick={() => runAction('spam', spamThread)} label={t('contextMenu.markAsSpam')} touch={isMobile}>
+        <ActionBtn onClick={() => runAction('spam', spamThread)} label={t('contextMenu.markAsSpam')} title={withShortcut(t('contextMenu.markAsSpam'), 'markSpam')} touch={isMobile}>
           <SpamIcon />
         </ActionBtn>
         <ActionBtn onClick={printConversation} label={t('message.printConversation')} touch={isMobile}>

@@ -39,6 +39,7 @@ import { aiReplyAvailable, loadReplyConversation, buildReplyPrompt, MAX_INSTRUCT
 import { frameGeometry } from '../utils/frameGeometry.js';
 import { AI_MESSAGE_MAX_CHARS } from '../aiActions.js';
 import { stripTags } from '../utils/stripTags.js';
+import { mentionsAttachment, writtenEditorText, writtenHtmlText, writtenText } from '../utils/attachmentReminder.js';
 import { aiTextToHtml } from '../utils/aiText.js';
 import { browserTimeZone, checkSendAt, formatSendAt } from '../utils/scheduleTimes.js';
 import {
@@ -47,6 +48,36 @@ import {
 } from '../utils/scheduledCompose.js';
 import { ComposeQuestion, ScheduledStrip, SendLaterIcon, SendLaterMenu, SendLaterSheet } from './SendLater.jsx';
 import { PluginSlot } from '../plugins/PluginSlot.jsx';
+
+// An image file as the composer inserts it: { src, width }. Most images are redrawn at most maxW
+// pixels wide (resizeImageToDataUrl). A GIF keeps its own bytes, since redrawing keeps only its
+// first frame (#885); one wider than maxW gets a width instead, which the sent mail keeps too.
+// A GIF is kept as it is up to maxGifBytes: its data URL goes out with every autosave and send, and
+// the template editor's body is capped at 1 MB. A larger one is redrawn like any other image,
+// which keeps its first frame only.
+export const MAX_EDITOR_GIF_BYTES = 3 * 1024 * 1024;
+
+export async function prepareEditorImage(file, maxW = 800, { maxGifBytes = MAX_EDITOR_GIF_BYTES } = {}) {
+  if (file?.type !== 'image/gif' || !(file.size <= maxGifBytes)) return { src: await resizeImageToDataUrl(file, maxW), width: null };
+  const src = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+  const naturalWidth = await new Promise((resolve, reject) => {
+    const img = new window.Image();
+    img.onload = () => resolve(img.naturalWidth || img.width);
+    img.onerror = reject;
+    img.src = src;
+  });
+  return { src, width: naturalWidth > maxW ? maxW : null };
+}
+
+// The image node to insert for { src, width } from prepareEditorImage.
+export function editorImageAttrs({ src, width }) {
+  return width ? { src, width } : { src };
+}
 
 // Resize an image blob/file to max maxW pixels wide, preserving aspect ratio.
 // Returns a Promise<string> of a base64 data URL.
@@ -186,9 +217,9 @@ export function createComposeEditorProps() {
       event.preventDefault();
       const file = imageItem.getAsFile();
       if (file) {
-        resizeImageToDataUrl(file).then(dataUrl => {
+        prepareEditorImage(file).then(image => {
           view.dispatch(view.state.tr.replaceSelectionWith(
-            view.state.schema.nodes.image.create({ src: dataUrl })
+            view.state.schema.nodes.image.create(editorImageAttrs(image))
           ));
         }).catch(() => {});
       }
@@ -231,8 +262,17 @@ function normalizeTo(arr) {
 // Splits on commas that are not inside quoted strings ("...") or angle brackets (<...>),
 // so display names like "Smith, John <j@example.com>" are kept intact.
 export function parseChips(val) {
-  const str = typeof val === 'string' ? val : normalizeTo(val);
-  if (!str) return [];
+  return splitRecipients(typeof val === 'string' ? val : normalizeTo(val)).parts;
+}
+
+// True while the text ends inside a quoted name or <...>, where a typed comma belongs to the
+// address being written ("Coffin, Doug" <doug@example.com>) rather than ending it.
+export function endsInsideRecipient(str) {
+  return splitRecipients(str || '').open;
+}
+
+function splitRecipients(str) {
+  if (!str) return { parts: [], open: false };
   const parts = [];
   let current = '';
   let inQuote = false;
@@ -258,7 +298,7 @@ export function parseChips(val) {
   }
   const trimmed = current.trim();
   if (trimmed) parts.push(trimmed);
-  return parts;
+  return { parts, open: inQuote || inAngle };
 }
 
 function resolveFrom(val) {
@@ -523,7 +563,10 @@ export default function ComposeModal() {
 
   const editor = useEditor({
     extensions: createComposeExtensions(t('compose.bodyPh')),
-    content: composeData?.body || '',
+    // A plain-text draft has to become HTML first, or the editor collapses its line breaks.
+    content: composeData?.bodyIsHtml === false
+      ? aiTextToHtml(composeData.body)
+      : composeData?.body || '',
     // TipTap rewrites the HTML it loads, so a draft saved by another client never equals its
     // own source. Baseline on what the editor holds, or merely opening a draft counts as an
     // edit and autosave replaces it, expunging the original along with its attachments.
@@ -550,8 +593,8 @@ export default function ComposeModal() {
   const insertImageIntoEditor = useCallback(async (file) => {
     if (!file || !file.type.startsWith('image/')) return;
     try {
-      const dataUrl = await resizeImageToDataUrl(file);
-      editor?.chain().focus().setImage({ src: dataUrl }).run();
+      const image = await prepareEditorImage(file);
+      editor?.chain().focus().setImage(editorImageAttrs(image)).run();
     } catch { /* intentional */ }
   }, [editor]);
 
@@ -1112,12 +1155,11 @@ export default function ComposeModal() {
     }
 
     if (!skipAttachWarn) {
+      // What the sender wrote, without quoted mail (#870).
       const composedText = plaintextEmail
-        ? body
-        : (htmlMode ? stripTags(htmlSource) : (editor?.getText() ?? ''));
-      const keywords = t('compose.attachmentKeywords').split('|');
-      const lower = composedText.toLowerCase();
-      const hasAttachmentWord = keywords.some(kw => lower.includes(kw.toLowerCase()));
+        ? writtenText(body)
+        : (htmlMode ? writtenHtmlText(htmlSource) : writtenEditorText(editor?.state?.doc));
+      const hasAttachmentWord = mentionsAttachment(composedText, t('compose.attachmentKeywords').split('|'));
       const hasNoAttachment = attachments.length === 0 && fwdAttachments.length === 0 && scheduledAttachments.length === 0;
       if (hasAttachmentWord && hasNoAttachment) {
         warnContinueRef.current = resume;
@@ -2032,10 +2074,11 @@ export default function ComposeModal() {
       return;
     }
     setCloseDialogMode('close');
+    // Something unsaved: ask. Nothing to save closes, a draft reopened from Drafts and left as it
+    // was included: it stays in Drafts unchanged. It used to ask here too, with only Discard and
+    // Keep editing on offer, so the only ways out were deleting it or not closing (#868). Deleting
+    // stays on the Discard button.
     if (isDirty() || switchBlockRef.current()) {
-      setShowCloseDialog(true);
-    } else if (draftUid != null && draftWasPreExisting.current) {
-      // Opened from the drafts list with no modifications — ask to discard or keep.
       setShowCloseDialog(true);
     } else {
       closeCompose();
@@ -2062,6 +2105,13 @@ export default function ComposeModal() {
         return;
       }
       useStore.getState().invalidateReplyDrafts();
+      // Drafts kept the row until reloaded by hand (#880): take it out now, then reload the list,
+      // which the server already answers without it.
+      const { messages, removeMessage } = useStore.getState();
+      // uid is a bigint, so list rows carry it as a string; the pointer may hold a number.
+      messages.filter(m => m.account_id === accountId && m.folder === folder && String(m.uid) === String(uid))
+        .forEach(m => removeMessage(m.id));
+      window.dispatchEvent(new CustomEvent('mailflow:refresh'));
     }
     const active = useStore.getState();
     if (active.composing && active.composeSession === composeSession) closeCompose();
@@ -2435,7 +2485,8 @@ export default function ComposeModal() {
           <button
             onClick={() => {
               if (scheduledEdit) { handleClose(); return; }
-              if (isDirty() || switchBlockRef.current() || (draftUid != null && draftWasPreExisting.current)) {
+              // As handleClose: an untouched reopened draft closes and stays in Drafts (#868).
+              if (isDirty() || switchBlockRef.current()) {
                 setCloseDialogMode('close');
                 setShowDiscardSheet(true);
               } else {
@@ -4709,9 +4760,23 @@ function ChipInput({ chips, onChipsChange, value, onChange, placeholder, autoFoc
 
   const clearSuggestions = () => { setSuggestions([]); setSuggIdx(-1); setDropStyle(null); };
 
+  // A pasted list ("Ann <ann@x.com>, Bob <bob@x.com>") becomes one chip per address (#806).
   const commitInput = () => {
-    const trimmed = value.trim();
-    if (trimmed) { onChipsChange([...chips, trimmed]); onChange(''); }
+    const recipients = parseChips(value);
+    if (recipients.length) { onChipsChange([...chips, ...recipients]); onChange(''); }
+    clearSuggestions();
+  };
+
+  const handlePaste = (event) => {
+    const text = event.clipboardData?.getData('text/plain');
+    if (!text) return;
+    const input = event.currentTarget;
+    const combined = value.slice(0, input.selectionStart) + text + value.slice(input.selectionEnd);
+    const recipients = parseChips(combined);
+    if (recipients.length < 2) return;
+    event.preventDefault();
+    onChipsChange([...chips, ...recipients]);
+    onChange('');
     clearSuggestions();
   };
 
@@ -4735,11 +4800,12 @@ function ChipInput({ chips, onChipsChange, value, onChange, placeholder, autoFoc
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
         if (suggIdx >= 0) commitSuggestion(suggestions[suggIdx]);
-        else if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) commitInput();
+        else if (parseChips(value).length > 1 || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) commitInput();
         else commitSuggestion(suggestions[0]);
         return;
       }
     }
+    if (e.key === ',' && endsInsideRecipient(value)) return; // part of a quoted name, typed as is
     if (e.key === ',' || e.key === 'Enter' || e.key === 'Tab') {
       if (value.trim()) { e.preventDefault(); commitInput(); }
     } else if (e.key === 'Backspace' && !value && chips.length) {
@@ -4828,6 +4894,7 @@ function ChipInput({ chips, onChipsChange, value, onChange, placeholder, autoFoc
         onChange={e => onChange(e.target.value)}
         onKeyDown={handleKeyDown}
         onBlur={commitInput}
+        onPaste={handlePaste}
         placeholder={chips.length ? '' : placeholder}
         autoFocus={autoFocus}
         style={{ ...inputStyle, flex: '1 1 80px', minWidth: 80 }}

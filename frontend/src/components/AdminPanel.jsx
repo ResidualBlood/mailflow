@@ -1,4 +1,5 @@
 import { useCallback, useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
+import { settingsEscapeAction } from '../utils/settingsEscape.js';
 import { useTranslation } from 'react-i18next';
 import { useStore } from '../store/index.js';
 import { getPluginMeta } from '../plugins/registry.js';
@@ -58,8 +59,16 @@ import WebhookSettings, { AdminWebhookSettings } from './WebhookSettings.jsx';
 import TelegramSettings from './TelegramSettings.jsx';
 import RuleNotifyOptions from './RuleNotifyOptions.jsx';
 import ToggleRow from './SettingsToggleRow.jsx';
+import ConfirmOverlay from './ConfirmOverlay.jsx';
+import SieveFiltersTab from './SieveFiltersTab.jsx';
 
 // ─── Shared field component ───────────────────────────────────────────────────
+// The origin of an address an admin configured, or the text itself when it does not parse, so a
+// malformed APP_URL still shows as different from where the panel is open.
+function originOf(url) {
+  try { return new URL(url).origin; } catch { return url; }
+}
+
 function Field({ label, required, children }) {
   return (
     <div style={{ marginBottom: 14 }}>
@@ -606,6 +615,37 @@ function AccountForm({ initial, onSave, onCancel, prefill, onMicrosoftSignIn, on
 
           <div style={{ height: 1, background: 'var(--border-subtle)', margin: '16px 0' }} />
           <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 10, fontWeight: 600, letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+            {t('admin.accounts.notificationsSection')}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+            <button
+              type="button"
+              aria-pressed={form.notifications_enabled !== false}
+              onClick={() => set('notifications_enabled', form.notifications_enabled === false)}
+              style={{
+                width: 36, height: 20, borderRadius: 10, border: 'none',
+                cursor: 'pointer', padding: 0,
+                background: form.notifications_enabled !== false ? 'var(--accent)' : TOGGLE_OFF_BACKGROUND,
+                position: 'relative', transition: 'background 0.2s', flexShrink: 0, marginTop: 1,
+              }}
+            >
+              <span style={{
+                position: 'absolute', top: 2,
+                left: form.notifications_enabled !== false ? 18 : 2,
+                width: 16, height: 16,
+                borderRadius: '50%', background: 'white', transition: 'left 0.2s',
+              }} />
+            </button>
+            <div>
+              <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>{t('admin.accounts.notificationsEnabled')}</div>
+              <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2 }}>
+                {t('admin.accounts.notificationsEnabledDesc')}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ height: 1, background: 'var(--border-subtle)', margin: '16px 0' }} />
+          <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 10, fontWeight: 600, letterSpacing: '0.05em', textTransform: 'uppercase' }}>
             {t('admin.accounts.categorizationSection')}
           </div>
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, opacity: categorizationEnabled ? 0.5 : 1 }}>
@@ -831,7 +871,7 @@ function AccountsTab() {
 
   const handleEdit = async (form) => {
     const updates = { name: form.name, sender_name: form.sender_name || null, color: form.color, icon: form.icon || null, imap_host: form.imap_host, imap_port: form.imap_port, imap_skip_tls_verify: !!form.imap_skip_tls_verify, smtp_host: form.smtp_host, smtp_port: form.smtp_port, smtp_tls: form.smtp_tls, signature: form.signature || null, categorization_enabled: !!form.categorization_enabled, antispam_enabled: !!form.antispam_enabled, trusted_authserv_id: (form.trusted_authserv_id || '').trim() || null, include_in_unified_inbox: form.include_in_unified_inbox !== false };
-    Object.assign(updates, autoRecipientFields(form), { signature_enabled: form.signature_enabled !== false });
+    Object.assign(updates, autoRecipientFields(form), { signature_enabled: form.signature_enabled !== false, notifications_enabled: form.notifications_enabled !== false });
     if (form.auth_pass) updates.auth_pass = form.auth_pass;
     if (OAUTH_PROVIDERS.has(editTarget.oauth_provider)) {
       // Sent only when it changed: a new login reconnects the account, and a cosmetic save
@@ -3215,13 +3255,17 @@ function SSOTab() {
   const [internalAuthSaving, setInternalAuthSaving] = useState(false);
   const [internalAuthError, setInternalAuthError] = useState('');
   const [loadError, setLoadError] = useState('');
+  // APP_URL as the backend sees it: every callback it sends to a provider starts with it (#893).
+  const [redirectBase, setRedirectBase] = useState(null);
+  const callbackBase = redirectBase || window.location.origin;
+  const callbackUri = (slug) => `${callbackBase}/auth/oidc/${slug}/callback`;
 
   useEffect(() => {
     // A failed load must never render as an empty list. Reporting only to console.error
     // made a broken fetch indistinguishable from "no providers configured", which can
     // hide a live SSO provider from the admin who believes it is gone.
     const fetchProviders = api.admin.oidc.getProviders()
-      .then(d => setProviders(d.providers))
+      .then(d => { setProviders(d.providers); setRedirectBase(d.redirectBase || null); })
       .catch(err => setLoadError(err.message));
     const fetchSettings = api.admin.getSettings()
       .then(d => setInternalAuthDisabled(d.settings.internal_auth_disabled === 'true'))
@@ -3330,7 +3374,7 @@ function SSOTab() {
   };
 
   const copyRedirectUri = async (slug, id) => {
-    const uri = `${window.location.origin}/auth/oidc/${slug}/callback`;
+    const uri = callbackUri(slug);
     const { ok } = await copyToClipboard(uri);
     setCopiedId(ok ? id : null);
     setUriCopyFailedId(ok ? null : id);
@@ -3406,6 +3450,14 @@ function SSOTab() {
         }}>{t('common.error', { message: loadError })}</div>
       )}
 
+      {!loadError && redirectBase && originOf(redirectBase) !== window.location.origin && (
+        <div data-testid="sso-app-url-mismatch" style={{
+          padding: '10px 14px', marginBottom: 16, borderRadius: 8,
+          background: 'var(--bg-tertiary)', border: '1px solid var(--border)',
+          color: 'var(--text-secondary)', fontSize: 12, lineHeight: 1.5,
+        }}>{t('admin.sso.appUrlMismatch', { appUrl: redirectBase, here: window.location.origin })}</div>
+      )}
+
       {!loadError && providers.length === 0 && !editing && (
         <div style={{
           padding: '24px', borderRadius: 8, border: '1px dashed var(--border)',
@@ -3439,7 +3491,7 @@ function SSOTab() {
                 <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span style={{ fontSize: 11, color: 'var(--text-tertiary)', flexShrink: 0 }}>{t('admin.integrations.microsoft.redirectUri')}:</span>
                   <span style={{ fontSize: 11, fontFamily: 'monospace', color: 'var(--text-secondary)', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {`${window.location.origin}/auth/oidc/${p.slug}/callback`}
+                    {callbackUri(p.slug)}
                   </span>
                   <button
                     onClick={() => copyRedirectUri(p.slug, p.id)}
@@ -3561,7 +3613,7 @@ function SSOTab() {
               style={inputStyle}
             />
             <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
-              {t('admin.sso.slugRedirectUri', { uri: `${window.location.origin}/auth/oidc/${form.slug || '<slug>'}/callback` })}
+              {t('admin.sso.slugRedirectUri', { uri: callbackUri(form.slug || '<slug>') })}
             </div>
           </Field>
 
@@ -5823,82 +5875,6 @@ function NotificationsTab() {
   );
 }
 
-// ─── Shared confirm overlay (replaces window.confirm everywhere) ──────────────
-function ConfirmOverlay({ dialog, onClose }) {
-  const { t } = useTranslation();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  // Clear transient state whenever a different dialog is opened, so a previous
-  // failure never leaks into the next confirmation.
-  useEffect(() => { setBusy(false); setError(''); }, [dialog]);
-
-  if (!dialog) return null;
-
-  // Await the action rather than firing it into the void. This previously closed the
-  // overlay and then called onConfirm() unawaited with no catch, so a rejected request
-  // left no trace at all: the dialog was already gone and the rejection was unhandled.
-  // Every destructive action here (delete account, delete alias, delete user, disable
-  // a user's 2FA, delete an SSO provider, unlink an identity) therefore looked like it
-  // had succeeded while the server had refused it. Keep the dialog open on failure so
-  // the error is shown where the user is already looking; close only on success.
-  const runConfirm = async () => {
-    setError('');
-    setBusy(true);
-    try {
-      await dialog.onConfirm();
-      onClose();
-    } catch (err) {
-      setError(err?.message || String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div style={{
-      position: 'fixed', inset: 0, zIndex: 9100,
-      background: 'rgba(0,0,0,0.55)',
-      backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)',
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-      padding: 24,
-      animation: 'backdrop-enter var(--motion-fast) var(--ease-standard) both',
-    }} onClick={busy ? undefined : onClose}>
-      <div style={{
-        background: 'var(--bg-secondary)', border: '1px solid var(--border-subtle)',
-        borderRadius: 12, padding: '24px 24px 20px', maxWidth: 360, width: '100%',
-        boxShadow: 'var(--shadow-modal)',
-        animation: 'modal-enter var(--motion-normal) var(--ease-emphasized) backwards',
-      }} onClick={e => e.stopPropagation()}>
-        <p style={{ margin: '0 0 8px', fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>
-          {dialog.title}
-        </p>
-        <p style={{ margin: '0 0 20px', fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-          {dialog.message}
-        </p>
-        {error && (
-          <div style={{
-            marginBottom: 14, padding: '8px 10px',
-            background: 'rgba(248,113,113,0.1)', border: '1px solid rgba(248,113,113,0.3)',
-            borderRadius: 7, color: 'var(--red)', fontSize: 12,
-          }}>{t('common.error', { message: error })}</div>
-        )}
-        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-          <button onClick={onClose} disabled={busy} className="btn-press" style={{
-            padding: '7px 16px', borderRadius: 7, border: '1px solid var(--border-subtle)',
-            background: 'transparent', color: 'var(--text-secondary)',
-            cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.5 : 1, fontSize: 13,
-          }}>{t('common.cancel')}</button>
-          <button onClick={runConfirm} disabled={busy} className="btn-press" style={{
-            padding: '7px 16px', borderRadius: 7, border: 'none',
-            background: '#dc2626', color: 'white',
-            cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.7 : 1, fontSize: 13, fontWeight: 500,
-          }}>{busy ? t('common.loading') : (dialog.confirmLabel || t('common.delete'))}</button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // ─── Language Tab ─────────────────────────────────────────────────────────────
 const LANGUAGES = [
   { code: 'en', nativeName: 'English' },
@@ -7007,6 +6983,7 @@ function RulesAndBlockListTab({ initialSubTab }) {
     <SubTabs initialTab={initialSubTab} tabs={[
       { id: 'rules',      label: t('admin.rules.subTabRules'),     content: <RulesTab /> },
       { id: 'block-list', label: t('admin.rules.subTabBlockList'), content: <BlockListTab /> },
+      { id: 'server-filters', label: t('admin.rules.subTabServerFilters'), content: <SieveFiltersTab /> },
     ]} />
   );
 }
@@ -9190,6 +9167,7 @@ function makeSearchIndex(t) {
     // Rules
     { label: t('admin.rules.title'), keywords: ['rule', 'filter', 'condition', 'action', 'move', 'auto', 'automate', 'inbox rule', 'sort'], tab: 'rules', subtab: 'rules', breadcrumb: `${tabLabel('rules')} › ${t('admin.rules.subTabRules')}` },
     { label: t('admin.rules.subTabBlockList'), keywords: ['block', 'blocked', 'sender', 'blacklist', 'spam', 'domain'], tab: 'rules', subtab: 'block-list', breadcrumb: `${tabLabel('rules')} › ${t('admin.rules.subTabBlockList')}` },
+    { label: t('admin.rules.subTabServerFilters'), keywords: ['sieve', 'managesieve', 'server filter', 'server rule', 'script', 'vacation', 'dovecot'], tab: 'rules', subtab: 'server-filters', breadcrumb: `${tabLabel('rules')} › ${t('admin.rules.subTabServerFilters')}` },
     // Appearance > Theme
     { label: tabLabel('theme'), keywords: ['theme', 'dark', 'light', 'color', 'colour', 'dark mode', 'light mode'], tab: 'appearance', subtab: 'theme', breadcrumb: `${tabLabel('appearance')} › ${tabLabel('theme')}` },
     { label: t('admin.appearance.darkEmailBodies'), keywords: ['dark email', 'email body', 'dark mode', 'dark message', 'white background'], tab: 'appearance', subtab: 'theme', breadcrumb: `${tabLabel('appearance')} › ${tabLabel('theme')}` },
@@ -9310,6 +9288,23 @@ export default function AdminPanel() {
   const [searchQuery, setSearchQuery] = useState('');
   const [pendingSubTab, setPendingSubTab] = useState(null);
 
+  // Escape leaves a text field, or else closes Settings (#866). Decided after the key has gone
+  // everywhere, so a handler that uses it (recording a shortcut, a dialog closing) comes first.
+  useEffect(() => {
+    let timer = null;
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const action = settingsEscapeAction(e);
+        if (action === 'blur') e.target.blur?.();
+        else if (action === 'close') setShowAdmin(false);
+      }, 0);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('keydown', onKey); clearTimeout(timer); };
+  }, [setShowAdmin]);
+
   const searchIndex = useMemo(() => makeSearchIndex(t), [t]);
 
   const navigateTo = (tab, subtab) => {
@@ -9339,7 +9334,7 @@ export default function AdminPanel() {
       <input
         value={searchQuery}
         onChange={e => setSearchQuery(e.target.value)}
-        onKeyDown={e => e.key === 'Escape' && setSearchQuery('')}
+        onKeyDown={e => { if (e.key === 'Escape' && searchQuery) { e.preventDefault(); setSearchQuery(''); } }}
         placeholder={t('admin.search.placeholder')}
         style={{
           width: '100%', boxSizing: 'border-box',

@@ -9,7 +9,7 @@
 // hook transforms .jsx with sucrase, and react-i18next is stubbed because the component only
 // needs t() to return something.
 
-import { test, describe, after } from 'node:test';
+import { test, describe, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
@@ -91,6 +91,7 @@ const { useStore } = await import('../store/index.js');
 // long after the last test. A different user stops it, as a sign-out does.
 after(() => { useStore.getState().setUser({ id: 'after-all-tests' }); });
 const { shortcutBus } = await import('../utils/shortcutBus.js');
+const { flushUndoables } = await import('../utils/undoableAction.js');
 const { resolveConversationSelection } = await import('../utils/conversation.js');
 const { openAdjacentRow } = await import('../utils/listSelection.js');
 const MessageList = (await import('./MessageList.jsx')).default;
@@ -150,6 +151,60 @@ describe('MessageList — drag source (#130)', () => {
     const el = draggableIn('msg-2');
     assert.ok(el, 'expected a conversation row to be draggable');
     assert.equal(el.getAttribute('draggable'), 'true');
+  });
+});
+
+// iPads report a coarse primary pointer at every width but are 810 px and wider, so the list took
+// the desktop path: no swipe actions, and press-and-hold lifted the row for drag-and-drop (#873).
+describe('MessageList — touch rows on a tablet at desktop width (#873)', () => {
+  const desktopMatchMedia = dom.window.matchMedia;
+  beforeEach(() => {
+    dom.window.matchMedia = (q) => ({ matches: q === '(pointer: coarse)', addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+    globalThis.matchMedia = dom.window.matchMedia;
+  });
+  afterEach(() => {
+    dom.window.matchMedia = desktopMatchMedia;
+    globalThis.matchMedia = desktopMatchMedia;
+  });
+
+  const touch = (el, type, x, y) => {
+    const ev = new dom.window.Event(type, { bubbles: true, cancelable: true });
+    const touches = type === 'touchend' ? [] : [{ clientX: x, clientY: y }];
+    Object.defineProperty(ev, 'touches', { value: touches });
+    el.dispatchEvent(ev);
+  };
+
+  for (const [label, rows, threadedView, id] of [
+    // Own ids: the swipe marks the row read, and that optimistic state would follow msg-1 into
+    // later tests.
+    ['a message row', [{ ...MESSAGE, id: 'touch-1', uid: 71 }], false, 'touch-1'],
+    ['a conversation row', [{ ...THREAD, id: 'touch-2', uid: 72, thread_id: 'thr-touch' }], true, 'touch-2'],
+  ]) {
+    test(`${label} is not draggable and swipes right to mark read`, async () => {
+      await mount({ rows, threadedView });
+      const el = draggableIn(id);
+      assert.equal(el.getAttribute('draggable'), 'false');
+      assert.equal(el.style.touchAction, 'pan-y', 'expected the swipe handlers to be attached');
+      CALLS = [];
+      await React.act(async () => {
+        touch(el, 'touchstart', 100, 20);
+        touch(el, 'touchmove', 140, 22);
+        touch(el, 'touchmove', 200, 24);
+        touch(el, 'touchend', 0, 0);
+      });
+      await React.act(async () => { await new Promise(r => setTimeout(r, 0)); });
+      assert.ok(CALLS.some(c => c.method !== 'GET' && /read/i.test(c.path + JSON.stringify(c.body))),
+        `expected a mark-read request, got ${JSON.stringify(CALLS.map(c => [c.method, c.path]))}`);
+    });
+  }
+
+  test('a desktop with a mouse keeps drag-and-drop and no swipe handlers', async () => {
+    dom.window.matchMedia = desktopMatchMedia;
+    globalThis.matchMedia = desktopMatchMedia;
+    await mount({ rows: [MESSAGE], threadedView: false });
+    const el = draggableIn('msg-1');
+    assert.equal(el.getAttribute('draggable'), 'true');
+    assert.equal(el.style.touchAction, '');
   });
 });
 
@@ -1920,3 +1975,274 @@ test('a swipe set to Snooze opens the picker, and only a chosen time snoozes the
     await React.act(async () => { root.unmount(); root = null; useStore.setState({ swipeActions: { left: 'archive', right: 'markRead' }, notifications: [] }); });
   }
 });
+
+// #793: the spam shortcut. With rows selected it is the selection bar's Mark as spam; with none it
+// is left to the pane showing the open message (markSpamOpen). Unmounting sends a pending action at
+// once, so the tests read what reached the server without waiting out the undo window.
+describe('MessageList — the spam shortcut (#793)', () => {
+  // Each test its own ids: a message reported as spam stays held out of the list for a while.
+  let S1, S2, S3;
+  let run = 0;
+  beforeEach(() => {
+    run++;
+    [S1, S2, S3] = [1, 2, 3].map(n => ({ ...MESSAGE, id: `sp${run}-${n}`, uid: 30 + run * 3 + n, message_id: `<sp${run}-${n}@example.com>`, subject: `Spam test ${n}` }));
+  });
+  const FOLDERS = [{ path: 'INBOX', name: 'INBOX' }, { path: 'Junk', name: 'Junk', special_use: '\\Junk' }];
+  const CHECK = 'svg[stroke-width="3"] polyline[points="20 6 9 17 4 12"]';
+  const select = async (...ids) => {
+    await React.act(async () => { useStore.getState().setSelectedMessage(ids[0]); });
+    for (const id of ids.slice(1)) {
+      const row = container.querySelector(`[data-msgid="${id}"]`);
+      await React.act(async () => {
+        (row.querySelector('[draggable]') || row).dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }));
+      });
+    }
+    const checked = [...container.querySelectorAll('[data-msgid]')].filter(r => r.querySelector(CHECK)).map(r => r.getAttribute('data-msgid'));
+    assert.deepEqual(checked.sort(), [...ids].sort(), 'precondition: the rows are selected');
+  };
+  const rowIds = () => [...container.querySelectorAll('[data-msgid]')].map(r => r.getAttribute('data-msgid'));
+  const spamSent = () => CALLS.filter(c => c.method === 'POST' && /\/mail\/messages\/[^/]+\/spam$/.test(c.path)).map(c => c.path.split('/messages/')[1]).sort();
+  // What the page does when it is hidden: sends whatever is still in its undo window.
+  async function flush() {
+    await React.act(async () => { await flushUndoables(); await new Promise(r => setTimeout(r, 30)); });
+    await React.act(async () => root.unmount());
+    root = null;
+    await React.act(async () => { await new Promise(r => setTimeout(r, 30)); useStore.setState({ selectedMessageId: null, notifications: [] }); });
+  }
+  let opened;
+  const onOpen = () => { opened++; };
+  beforeEach(() => { opened = 0; shortcutBus.on('markSpamOpen', onOpen); });
+  afterEach(() => { shortcutBus.off('markSpamOpen', onOpen); ROUTES = {}; });
+
+  test('with rows selected, reports exactly those, as the selection bar does', async () => {
+    await mount({ rows: [S1, S2, S3], threadedView: false });
+    await React.act(async () => { useStore.setState({ folders: { 'acct-1': FOLDERS }, notifications: [] }); });
+    await select(S1.id, S3.id);
+    CALLS = [];
+    await React.act(async () => { shortcutBus.emit('markSpam'); });
+    assert.deepEqual(rowIds(), [S2.id], 'the reported rows leave the list');
+    assert.ok(useStore.getState().notifications.some(n => typeof n.onUndo === 'function'), 'with an undo');
+    assert.equal(opened, 0, 'the open message is not reported as well');
+    await flush();
+    assert.deepEqual(spamSent(), [`${S1.id}/spam`, `${S3.id}/spam`]);
+  });
+
+  test('loads a folder list it does not have yet, then reports the selection', async () => {
+    ROUTES['/accounts/acct-1/folders'] = [200, FOLDERS];
+    await mount({ rows: [S1, S2, S3], threadedView: false });
+    await React.act(async () => { useStore.setState({ folders: {}, notifications: [] }); });
+    await select(S1.id, S2.id);
+    CALLS = [];
+    await React.act(async () => { shortcutBus.emit('markSpam'); await new Promise(r => setTimeout(r, 30)); });
+    assert.deepEqual(rowIds(), [S3.id]);
+    await flush();
+    assert.deepEqual(spamSent(), [`${S1.id}/spam`, `${S2.id}/spam`]);
+  });
+
+  test('a selection already in Junk is left alone: the key never means Not spam', async () => {
+    const inJunk = [S1, S3].map(m => ({ ...m, folder: 'Junk' }));
+    await mount({ rows: inJunk, threadedView: false, folder: 'Junk' });
+    await React.act(async () => { useStore.setState({ folders: { 'acct-1': FOLDERS }, notifications: [] }); });
+    await select(S1.id, S3.id);
+    CALLS = [];
+    await React.act(async () => { shortcutBus.emit('markSpam'); await new Promise(r => setTimeout(r, 30)); });
+    assert.deepEqual(rowIds().sort(), [S1.id, S3.id]);
+    assert.equal(opened, 0);
+    await flush();
+    assert.deepEqual(CALLS.filter(c => /\/(spam|ham)$/.test(c.path)), []);
+  });
+
+  test('with nothing selected, the pane showing the open message takes it', async () => {
+    await mount({ rows: [S1, S2], threadedView: false });
+    await React.act(async () => { useStore.setState({ folders: { 'acct-1': FOLDERS }, notifications: [] }); useStore.getState().setSelectedMessage(S1.id); });
+    CALLS = [];
+    await React.act(async () => { shortcutBus.emit('markSpam'); });
+    assert.equal(opened, 1);
+    assert.deepEqual(rowIds(), [S1.id, S2.id], 'the list itself takes nothing');
+    await flush();
+    assert.deepEqual(spamSent(), []);
+  });
+});
+
+// #866: Escape in the search box gives the keyboard back to the app, keeping the search.
+describe('MessageList — Escape in the search box', () => {
+  const A = { ...MESSAGE, id: 'esc-1', uid: 71, message_id: '<esc1@example.com>' };
+  const B = { ...MESSAGE, id: 'esc-2', uid: 72, message_id: '<esc2@example.com>' };
+  const searchBox = () => container.querySelector('input[placeholder="messageList.search"]');
+  const escapeIn = el => React.act(async () => {
+    el.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
+  const checked = () => [...container.querySelectorAll('[data-msgid]')].filter(r => r.querySelector('svg[stroke-width="3"] polyline[points="20 6 9 17 4 12"]')).length;
+
+  test('leaves the field and keeps the query', async () => {
+    await mount({ rows: [A, B], threadedView: false });
+    const search = searchBox();
+    await React.act(async () => { search.focus(); useStore.getState().setSearchQuery('from:ann'); });
+    assert.equal(document.activeElement, search);
+    await escapeIn(search);
+    assert.notEqual(document.activeElement, search, 'the field is left');
+    assert.equal(useStore.getState().searchQuery, 'from:ann', 'the search stays');
+    await React.act(async () => { useStore.getState().setSearchQuery(''); root.unmount(); root = null; });
+  });
+
+  test('leaves a selection alone, which Escape in the list clears', async () => {
+    await mount({ rows: [A, B], threadedView: false });
+    await React.act(async () => { useStore.getState().setSelectedMessage(A.id); });
+    const rowB = container.querySelector(`[data-msgid="${B.id}"]`);
+    await React.act(async () => {
+      (rowB.querySelector('[draggable]') || rowB).dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }));
+    });
+    assert.equal(checked(), 2, 'precondition: two rows selected');
+    const search = searchBox();
+    await React.act(async () => { search.focus(); });
+    await escapeIn(search);
+    assert.notEqual(document.activeElement, search);
+    assert.equal(checked(), 2, 'the selection stays');
+    await escapeIn(document.body);
+    assert.equal(checked(), 0, 'and the next Escape clears it, as before');
+    await React.act(async () => { root.unmount(); root = null; });
+  });
+});
+
+// #849: the move shortcut. With rows selected it opens the selection bar's Move picker; with none
+// it is left to the pane showing the open message (moveToFolderOpen).
+describe('MessageList — the move shortcut (#849)', () => {
+  const R1 = { ...MESSAGE, id: 'mv-1', uid: 81, message_id: '<mv1@example.com>' };
+  const R2 = { ...MESSAGE, id: 'mv-2', uid: 82, message_id: '<mv2@example.com>' };
+  const filter = () => container.querySelector('input[placeholder="contextMenu.folders.search"]');
+  let opened = 0;
+  const onOpen = () => { opened++; };
+  beforeEach(() => { opened = 0; shortcutBus.on('moveToFolderOpen', onOpen); });
+  afterEach(async () => {
+    shortcutBus.off('moveToFolderOpen', onOpen);
+    ROUTES = {};
+    if (root) { await React.act(async () => root.unmount()); root = null; }
+  });
+
+  test('with rows selected, opens the selection bar\'s Move picker, once', async () => {
+    ROUTES['/accounts/acct-1/folders'] = [200, [{ path: 'INBOX', name: 'INBOX' }, { path: 'Projects', name: 'Projects' }]];
+    await mount({ rows: [R1, R2], threadedView: false });
+    await React.act(async () => { useStore.getState().setSelectedMessage(R1.id); });
+    const row = container.querySelector(`[data-msgid="${R2.id}"]`);
+    await React.act(async () => {
+      (row.querySelector('[draggable]') || row).dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }));
+    });
+    assert.equal(filter(), null);
+    await React.act(async () => { shortcutBus.emit('moveToFolder'); await new Promise(r => setTimeout(r, 30)); });
+    assert.ok(filter(), 'the picker is open');
+    await React.act(async () => { shortcutBus.emit('moveToFolder'); await new Promise(r => setTimeout(r, 30)); });
+    assert.ok(filter(), 'pressed again it stays open');
+    assert.equal(opened, 0);
+  });
+
+  test('with nothing selected, the pane takes it', async () => {
+    await mount({ rows: [R1, R2], threadedView: false });
+    await React.act(async () => { useStore.getState().setSelectedMessage(R1.id); shortcutBus.emit('moveToFolder'); });
+    assert.equal(opened, 1);
+    assert.equal(filter(), null);
+  });
+});
+
+describe('MessageList — stars in a conversation (#903)', () => {
+  // The row stands for the conversation: it shows a star when any of its messages is starred
+  // (others_starred, from the server), not only when its newest is. Expanded, each message shows
+  // its own. Each test uses its own thread id: the thread guards are module state.
+  const conversation = (n, { olderStarred = false, newestStarred = false, sentStarred = false } = {}) => {
+    const t0 = Date.now() - n * 60_000;
+    const older = { ...MESSAGE, id: `s-old-${n}`, uid: 300 + n, message_id: `<s-old-${n}@example.com>`, thread_id: `thr-903-${n}`, date: new Date(t0 - 3_600_000).toISOString(), is_starred: olderStarred };
+    const sent = { ...MESSAGE, id: `s-sent-${n}`, uid: 500 + n, folder: 'Sent', message_id: `<s-sent-${n}@example.com>`, thread_id: `thr-903-${n}`, date: new Date(t0 - 1_800_000).toISOString(), is_starred: sentStarred };
+    const newest = { ...MESSAGE, id: `s-new-${n}`, uid: 400 + n, message_id: `<s-new-${n}@example.com>`, thread_id: `thr-903-${n}`, date: new Date(t0).toISOString(), is_starred: newestStarred };
+    ROUTES[`/mail/thread?id=thr-903-${n}&folder=INBOX`] = [200, { messages: [older, sent, newest].map(m => ({ ...m, is_draft: false })) }];
+    return { ...newest, message_count: 3, unread_count: 3, others_starred: olderStarred };
+  };
+  const settle = () => React.act(async () => { await new Promise(r => setTimeout(r, 30)); });
+  const click = async (el) => {
+    await React.act(async () => { el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); });
+    await settle();
+  };
+  const rowStar = id => container.querySelector(`[data-msgid="${id}"] [data-testid="thread-row-star"]`);
+  const childStars = id => [...container.querySelectorAll(`[data-msgid="${id}"] [data-testid="thread-message-star"]`)];
+  const expand = async (id) => {
+    await click(container.querySelector(`[data-msgid="${id}"] button[aria-expanded]`));
+  };
+  const starCalls = () => CALLS
+    .map(c => ({ id: c.path.match(/messages\/([^/]+)\/star$/)?.[1], starred: c.body?.starred }))
+    .filter(c => c.id)
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const start = async (rows) => {
+    await mount({ rows, threadedView: true });
+    await React.act(async () => { useStore.setState({ hoverQuickActions: true, hoverActionSet: ['markRead', 'star', 'delete', 'move'] }); });
+    CALLS = [];
+  };
+
+  test('a row shows a star when an older message of it is starred, not only its newest', async () => {
+    const starredOlder = conversation(1, { olderStarred: true });
+    const none = conversation(2);
+    await start([starredOlder, none]);
+    assert.ok(rowStar(starredOlder.id), 'the row of a conversation with a starred older message shows a star');
+    assert.equal(rowStar(none.id), null, 'a conversation with nothing starred shows none');
+  });
+
+  test('its star unstars the whole conversation, rather than starring it again', async () => {
+    const row = conversation(3, { olderStarred: true });
+    await start([row]);
+    await click(rowStar(row.id));
+    assert.deepEqual(starCalls(), [
+      { id: 's-new-3', starred: false }, { id: 's-old-3', starred: false }, { id: 's-sent-3', starred: false },
+    ]);
+    assert.equal(rowStar(row.id), null, 'the star is gone');
+    const listed = useStore.getState().messages.find(m => m.id === row.id);
+    assert.equal(listed.others_starred, false);
+  });
+
+  test('the hover and menu say Unstar for such a row', async () => {
+    const row = conversation(4, { olderStarred: true });
+    await start([row]);
+    const header = container.querySelector(`[data-msgid="${row.id}"] [draggable]`);
+    await React.act(async () => { header.dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true })); });
+    assert.ok(container.querySelector(`[data-msgid="${row.id}"] button[title="contextMenu.unstar"]`));
+    assert.equal(container.querySelector(`[data-msgid="${row.id}"] button[title="contextMenu.star"]`), null);
+  });
+
+  test('expanded, each starred message shows its star, and its star unstars that message alone', async () => {
+    const row = conversation(5, { olderStarred: true });
+    await start([row]);
+    await expand(row.id);
+    const stars = childStars(row.id);
+    assert.equal(stars.length, 1, 'only the starred message has a star');
+    await click(stars[0]);
+    assert.deepEqual(starCalls(), [{ id: 's-old-5', starred: false }]);
+    assert.equal(childStars(row.id).length, 0);
+    assert.equal(rowStar(row.id), null, 'nothing in the conversation is starred any more, so the row loses its star');
+  });
+
+  test('a message starred elsewhere (the reading pane, another device) stars its row', async () => {
+    const row = conversation(6);
+    await start([row]);
+    await expand(row.id);
+    assert.equal(rowStar(row.id), null);
+    await React.act(async () => { useStore.getState().updateMessage('s-old-6', { is_starred: true }); });
+    assert.ok(rowStar(row.id), 'starred in the Inbox: the row shows it');
+    assert.equal(childStars(row.id).length, 1);
+    await React.act(async () => { useStore.getState().updateMessage('s-old-6', { is_starred: false }); });
+    assert.equal(rowStar(row.id), null, 'and unstarred, it no longer does');
+  });
+
+  test('a reply starred in Sent does not star the Inbox row, as after a reload', async () => {
+    const row = conversation(7);
+    await start([row]);
+    await expand(row.id);
+    await React.act(async () => { useStore.getState().updateMessage('s-sent-7', { is_starred: true }); });
+    assert.equal(rowStar(row.id), null);
+    assert.equal(childStars(row.id).length, 1, 'the expanded list still shows the reply as starred');
+  });
+
+  test('a read change of one message leaves the row\'s star as it was', async () => {
+    const row = conversation(8, { olderStarred: true });
+    await start([row]);
+    await expand(row.id);
+    await React.act(async () => { useStore.getState().updateMessage('s-old-8', { is_read: true }); });
+    assert.ok(rowStar(row.id));
+  });
+});
+

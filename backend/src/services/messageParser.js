@@ -1,5 +1,6 @@
 import { Parser } from 'htmlparser2';
 import { INVISIBLE_CHARS_RE, SNIPPET_SKIP_TAGS, SNIPPET_VOID_TAGS, isHiddenElement } from './htmlHidden.js';
+import { capHeaderField, capSubject } from './headerField.js';
 
 // Named HTML entities commonly found in marketing/transactional email bodies.
 // Decoded to their Unicode equivalents so snippets preserve meaning (e.g.
@@ -846,16 +847,7 @@ export function detectCategoryFromHeaders(h) {
   return null;
 }
 
-// messages keeps these in VARCHAR(500) columns. One oversized header (a sender name mis-encoded
-// over and over, a runaway Message-ID) made PostgreSQL reject the whole row, so the message never
-// imported and every backfill pass retried it (#584). Cut to 500 characters; JavaScript counts UTF-16
-// units, which is never fewer than PostgreSQL's characters, and the cut never splits a surrogate pair.
-export const MAX_HEADER_FIELD = 500;
-export function capHeaderField(value) {
-  if (typeof value !== 'string' || value.length <= MAX_HEADER_FIELD) return value;
-  const end = value.codePointAt(MAX_HEADER_FIELD - 1) > 0xffff ? MAX_HEADER_FIELD - 1 : MAX_HEADER_FIELD;
-  return value.slice(0, end);
-}
+export { MAX_HEADER_FIELD, capHeaderField, MAX_SUBJECT_BYTES, capSubject } from './headerField.js';
 
 export async function parseMessage(msg) {
   const envelope = msg.envelope || {};
@@ -948,7 +940,7 @@ export async function parseMessage(msg) {
     uid: msg.uid,
     providerMsgid: typeof msg.emailId === 'string' && msg.emailId ? msg.emailId : null,
     messageId: capHeaderField(envelope.messageId || null),
-    subject: resolveSubject(envelope.subject, parsedHeaders),
+    subject: capSubject(resolveSubject(envelope.subject, parsedHeaders)),
     fromName: capHeaderField(fromName),
     fromEmail: capHeaderField(fromEmail),
     senderName: hasDistinctSender ? capHeaderField(senderAddr.name || '') : null,

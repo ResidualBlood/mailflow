@@ -241,6 +241,8 @@ const SAME_VALUE_ALLOWED = {
   'admin.accounts.smtpPort':  [['cs', 'de', 'en', 'fr'], ['it', 'ptBR']],
   'admin.systemEmail.port':   [['cs', 'de', 'en', 'fr'], ['it', 'ptBR']],
 
+  // "Notifications" (en/fr) — identical word in both
+  'admin.accounts.notificationsSection': [['en', 'fr']],
   // "Signature" (en/fr) and "Firma" (es/it) — two separate legitimate groups
   'admin.accounts.signatureSection': [['en', 'fr'], ['es', 'it'], ['cs', 'pl']],
   'admin.aliases.signatureSection':  [['en', 'fr'], ['es', 'it'], ['cs', 'pl']],
@@ -443,6 +445,11 @@ const SAME_VALUE_ALLOWED = {
   // same. Each pair below was checked: the ptBR value is a real translation.
   'admin.accounts.connected':                        [['es', 'ptBR']], // "Conectada"
   'admin.accounts.imapHost':                         [['es', 'ptBR']], // "Servidor IMAP"
+  // Server filters (ManageSieve): the same word in these languages.
+  'sieve.account': [['en', 'it'], ['de', 'pl']],
+  'sieve.host':    [['cs', 'de', 'en', 'it'], ['es', 'ptBR']],
+  'sieve.server':  [['cs', 'de', 'en', 'it'], ['es', 'ptBR']],
+  'sieve.port':    [['cs', 'de', 'en', 'fr', 'pl'], ['it', 'ptBR']],
   'admin.accounts.presetCustom':                     [['es', 'ptBR']], // "Personalizado"
   'admin.accounts.smtpHost':                         [['es', 'ptBR']], // "Servidor SMTP"
   'admin.ai.cancelling':                             [['es', 'ptBR']], // "Cancelando…"
@@ -536,6 +543,9 @@ const SAME_VALUE_ALLOWED = {
   'gtd.classified':                                  [['es', 'ptBR']], // "Etiqueta aplicada"
   'gtd.inboxZero':                                   [['en', 'ptBR']], // "Inbox Zero ✓"
   'gtd.showLess':                                    [['es', 'ptBR']], // "Mostrar menos"
+  'message.attachmentsShowAll':                      [['es', 'ptBR']], // "Mostrar todos ({{count}})"
+  'message.attachmentsShowLess':                     [['es', 'ptBR']], // "Mostrar menos"
+  'shortcuts.actions.moveToFolder.label':           [['es', 'ptBR']], // "Mover"
   'gtd.showSome':                                    [['es', 'ptBR']], // "Mostrar {{available}} de {{total}}"
   'gtd.toggleSection':                               [['es', 'ptBR']], // "Alternar {{section}}"
   'lockScreen.unlockButton':                         [['es', 'ptBR']], // "Desbloquear"

@@ -4,6 +4,7 @@ import { copyToClipboard } from '../utils/clipboard.js';
 import { useStore } from '../store/index.js';
 import { useAccountFolders } from '../hooks/useAccountFolders.js';
 import { api } from '../utils/api.js';
+import { isStarredRow } from '../utils/listSort.js';
 import { getContextMenuPolicy, resolveContextMenuMessage } from '../utils/contextMenuPolicy.js';
 import { downloadEml } from '../utils/downloadEml.js';
 import { isSnoozed } from '../utils/snoozeActions.js';
@@ -17,6 +18,7 @@ import { useUiScale } from '../hooks/useUiScale.js';
 import { descaleCss } from '../utils/uiScaleCss.js';
 import { useMobile } from '../hooks/useMobile.js';
 import { spamFolderPaths as spamFolderPathsFor } from '../utils/spamFolders.js';
+import { pickerKeyDown } from '../utils/pickerKeys.js';
 
 // Module-level regex — spam-name heuristic shared with MessagePane.jsx so
 // it isn't recompiled on every render. Mirrors resolveAllSpamPaths on the
@@ -24,6 +26,7 @@ import { spamFolderPaths as spamFolderPathsFor } from '../utils/spamFolders.js';
 
 // ─── Context Menu ─────────────────────────────────────────────────────────────
 const CATEGORIES = ['primary', 'newsletter', 'promotion', 'automated', 'social'];
+const quoteSearchValue = value => `"${String(value).replace(/[\\"]/g, '\\$&')}"`;
 
 export default function ContextMenu({ x, y, message, onClose, onAction, defaultMoveView = false, defaultSnoozeView = false, variant = 'inbox', selectedText = '' }) {
   const { t } = useTranslation();
@@ -47,6 +50,7 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
   // A plugin submenu (render fn) takes over the menu content area, like categorizeView/moveView.
   // Set via the openSubmenu capability handed to context-menu-item contributions; null = item list.
   const [pluginSubmenu, setPluginSubmenu] = useState(null);
+  const movePickerRef = useRef(null);
   const [moveView, setMoveView] = useState(defaultMoveView);
   const [moveFolders, setMoveFolders] = useState(null);
   const [moveFoldersLoading, setMoveFoldersLoading] = useState(defaultMoveView);
@@ -58,6 +62,7 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
   const [customTime, setCustomTime] = useState(SNOOZE_DEFAULT_TIME);
   const customUntil = customDate && customTime ? snoozeCustomUntil(customDate, customTime) : null;
   const customUntilOk = Boolean(customUntil) && !snoozeTooFar(customUntil);
+  const [findAllByView, setFindAllByView] = useState(false);
   // false, or which category list is open: 'message' (this message), 'sender' or 'domain' (#490).
   const [categorizeView, setCategorizeView] = useState(false);
   const [folderSearch, setFolderSearch] = useState('');
@@ -127,6 +132,15 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
     } finally {
       setMoveFoldersLoading(false);
     }
+  };
+
+  const handleFindAllBy = field => {
+    const value = String((field === 'from' ? message.from_email : message.subject) || '').trim();
+    if (!message.account_id || !value) return;
+    const state = useStore.getState();
+    if (state.selectedAccountId !== message.account_id) state.setSelectedAccount(message.account_id);
+    state.setSearchQuery(`in:all ${field}:${quoteSearchValue(value)}`);
+    onClose();
   };
 
   // Close on Escape. Outside-click/tap dismissal is handled by the transparent full-screen
@@ -210,10 +224,10 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
           action: () => onAction(hasUnread ? 'markRead' : 'markUnread'),
         },
         {
-          label: message.is_starred ? t('contextMenu.unstar') : t('contextMenu.star'),
+          label: isStarredRow(message) ? t('contextMenu.unstar') : t('contextMenu.star'),
           icon: <svg width="14" height="14" viewBox="0 0 24 24"
-            fill={message.is_starred ? 'var(--amber)' : 'none'}
-            stroke={message.is_starred ? 'var(--amber)' : 'currentColor'} strokeWidth="1.75">
+            fill={isStarredRow(message) ? 'var(--amber)' : 'none'}
+            stroke={isStarredRow(message) ? 'var(--amber)' : 'currentColor'} strokeWidth="1.75">
             <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
           </svg>,
           action: () => onAction('toggleStar'),
@@ -225,6 +239,16 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
         }]),
       ]
     },
+    ...(!isMessagePane && message.account_id ? [{
+      group: 'Find',
+      actions: [{
+        label: t('contextMenu.findAllBy'),
+        icon: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/></svg>,
+        action: () => setFindAllByView(true),
+        keepOpen: true,
+        hasSubmenu: true,
+      }],
+    }] : []),
     {
       group: 'Actions',
       actions: [
@@ -466,6 +490,35 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
           // A plugin item opened its own submenu (e.g. GTD's classify/remove list). It renders its
           // own back row; onBack returns to the item list.
           pluginSubmenu(() => setPluginSubmenu(null))
+        ) : findAllByView ? (
+          <>
+            <div
+              onClick={() => setFindAllByView(false)}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 8,
+                padding: '8px 14px', cursor: 'pointer',
+                borderBottom: '1px solid var(--border-subtle)',
+                color: 'var(--text-secondary)', fontSize: 12,
+              }}
+              onMouseEnter={e => e.currentTarget.style.background = 'var(--bg-hover)'}
+              onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                <polyline points="15 18 9 12 15 6"/>
+              </svg>
+              {t('contextMenu.findAllBy')}
+            </div>
+            <MenuItem
+              label={t('messageList.sortSender')}
+              disabled={!message.account_id || !String(message.from_email || '').trim()}
+              onClick={() => handleFindAllBy('from')}
+            />
+            <MenuItem
+              label={t('messageList.sortSubject')}
+              disabled={!message.account_id || !String(message.subject || '').trim()}
+              onClick={() => handleFindAllBy('subject')}
+            />
+          </>
         ) : categorizeView ? ((() => {
           // "Always for this sender/domain" needs an address to match on (#490).
           const sender = String(message.from_email || '').trim().toLowerCase();
@@ -669,8 +722,8 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
             </>
           )
         ) : moveView ? (
-          /* Folder picker view */
-          <>
+          /* Folder picker view: the arrow keys and Enter work it too (#849) */
+          <div ref={movePickerRef} onKeyDown={e => pickerKeyDown(e, movePickerRef.current, { onType: ch => setFolderSearch(q => q + ch) })}>
             {defaultMoveView ? (
               <div style={{
                 padding: '8px 14px',
@@ -738,6 +791,7 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
                       )}
                       {section.rows.map(row => row.kind === 'action' ? (
                         <FolderMenuItem
+                          kind="action"
                           key={`action-${row.item.key}`}
                           icon={row.item.renderIcon(13)}
                           label={row.item.label}
@@ -745,6 +799,7 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
                         />
                       ) : (
                         <FolderMenuItem
+                          kind="folder"
                           key={row.folder.path}
                           folder={row.folder}
                           onClick={() => { onAction('moveTo', row.folder.path); onClose(); }}
@@ -766,7 +821,7 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
                 );
               })()}
             </div>
-          </>
+          </div>
         ) : (
           /* Normal groups */
           <>
@@ -836,7 +891,7 @@ function MenuItem({ icon, label, onClick, danger, hasSubmenu, disabled }) {
   );
 }
 
-function FolderMenuItem({ folder, icon: iconOverride, label, onClick }) {
+function FolderMenuItem({ folder, icon: iconOverride, label, onClick, kind }) {
   const [hov, setHov] = useState(false);
   const su = (folder?.special_use || '').toLowerCase();
   const icon = iconOverride ? iconOverride
@@ -853,6 +908,8 @@ function FolderMenuItem({ folder, icon: iconOverride, label, onClick }) {
   return (
     <div
       onClick={onClick}
+      data-picker-row={kind}
+      tabIndex={kind ? -1 : undefined}
       onMouseEnter={() => setHov(true)}
       onMouseLeave={() => setHov(false)}
       style={{

@@ -33,6 +33,7 @@ export const SETUP_TABLES = [
   'integration_config',
   'invites',
   'message_tags',
+  'notification_telegram',
   'notification_webhooks',
   'oidc_providers',
   'plugin_account_config',
@@ -47,13 +48,15 @@ export const SETUP_TABLES = [
   'spam_training_log',
   'system_settings',
   'tag_definitions',
+  'telegram_destinations',
   'trusted_devices',
   'user_identities',
   'user_integrations',
   'users',
 ];
 // The local copy of the mail on the IMAP servers. Synced again after a restore that leaves it out.
-export const MAIL_CACHE_TABLES = ['folders', 'messages', 'unfetchable_uids'];
+// telegram_pushes points at message rows, so it can only travel with them.
+export const MAIL_CACHE_TABLES = ['folders', 'messages', 'telegram_pushes', 'unfetchable_uids'];
 // Sessions, rate limits and other short-lived keys, tokens that are worthless minutes later,
 // and API tokens: a restore signs everyone out, and must never
 // bring back a token revoked after the backup was taken. A restore also truncates users with

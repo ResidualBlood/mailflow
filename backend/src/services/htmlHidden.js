@@ -15,7 +15,8 @@ export const INVISIBLE_CHARS_RE = new RegExp(
 export const SNIPPET_SKIP_TAGS = new Set(['script', 'style', 'head', 'title', 'noscript']);
 
 // Inline-style or attribute markers for text that is never shown: the preheader that
-// ESPs tuck in at the top of the body (display:none, max-height:0, mso-hide:all ...).
+// ESPs tuck in at the top of the body (display:none, max-height:0 ...). mso-hide:all is
+// left out on purpose: only Outlook desktop honours it, every other client shows the content.
 const ZERO_LENGTH_RE = /^(?:0+(?:\.\d*)?|\.0+)(?:[a-z]+|%)?$/;
 const ZERO_NUMBER_RE = /^(?:0+(?:\.0*)?|\.0+)$/;
 export function isHiddenElement(attribs) {
@@ -29,7 +30,6 @@ export function isHiddenElement(attribs) {
     const value = decl.slice(colon + 1).replace(/!important/i, '').trim().toLowerCase();
     if (prop === 'display' && value === 'none') return true;
     if (prop === 'visibility' && value === 'hidden') return true;
-    if (prop === 'mso-hide' && value === 'all') return true;
     if (prop === 'max-height' && ZERO_LENGTH_RE.test(value)) return true;
     if (prop === 'opacity' && ZERO_NUMBER_RE.test(value)) return true;
   }

@@ -142,4 +142,9 @@ describe('links and what is around them', () => {
     expect(telegramExcerpt({ html: '<a href="https://example.test/web">View online</a>', snippet: 'View online' }, 200)).toBe('');
     expect(telegramExcerpt({ text: '', html: '<img src="x">', snippet: 'old snippet' }, 200)).toBe('');
   });
+
+  it('keeps content wrapped in mso-hide:all, which only Outlook desktop hides', () => {
+    const html = '<div style="mso-hide:all"><table><tr><td>Your invoice for March is ready to view</td></tr></table></div>';
+    expect(telegramExcerpt({ html }, 200)).toBe('Your invoice for March is ready to view');
+  });
 });

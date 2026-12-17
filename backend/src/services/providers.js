@@ -194,8 +194,9 @@ export const PROVIDERS = {
   // but cannot be relied on to push over it (#802). Tencent hands a mailbox's push channel to
   // whichever session selected INBOX last, so every sync, backfill and probe session left the IDLE
   // session deaf while client.idling stayed true. NetEase does not advertise IDLE, and imapflow's
-  // NOOP fallback still reports idling. Alibaba pushed EXISTS 25-27s after the mail was in the
-  // mailbox in five of five deliveries. So the persistent connection never enters IDLE and polls
+  // NOOP fallback still reports idling. Alibaba's IDLE delivers, but irregularly: over 7 real
+  // deliveries EXISTS came 0-14s after the mail was in the mailbox, three times 11-14s late
+  // (measured 2026-12-17). So the persistent connection never enters IDLE and polls
   // INBOX instead (statusPoll), and with nothing pushing flags they are fetched every sync tick.
   statusPolled: {
     batchSize: 100, batchDelay: 1500, errorDelay: 15000, batchesPerConn: 15,

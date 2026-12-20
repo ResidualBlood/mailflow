@@ -30,6 +30,17 @@ I review everything myself, and a queue of parallel PRs from one author does not
 3. Keep the scope focused — one fix or feature per PR.
 4. Open a pull request against `main` and fill out the PR template completely.
 
+### Local quick check
+
+Use Node.js 22 and install the backend dependencies, including dev dependencies, from the repository root.
+
+```sh
+npm --prefix backend ci
+./scripts/check.sh
+```
+
+The script checks backend startup syntax, IMAP folder status handling with mocked connections, and frontend unread count snapshots. It runs without a database or mail account and stops at the first failure. Failed checks show a short excerpt and the full log path under `$TMPDIR` (or `/tmp`).
+
 ## Commit Messages
 
 Follow [Conventional Commits](https://www.conventionalcommits.org/):

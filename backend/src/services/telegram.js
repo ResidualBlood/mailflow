@@ -83,16 +83,23 @@ export function extractVerificationCode(text) {
 
 // Only decides what AI may not see, so it errs towards yes: a miss hands a code to a provider, a
 // false alarm costs a summary. Topic and the code shown stay with extractVerificationCode.
-const MAYBE_CODE = /\d(?:[ \p{Pd}\u2212]*\d){3,}|(?=[A-Z]{0,3}\d)[A-Z0-9]{4}/gu;
+// No word boundaries: text taken from HTML can run a keyword into its neighbour.
+const MAYBE_KEYWORDS = new RegExp(CODE_KEYWORDS.source.replaceAll('\\b', ''), 'gi');
+const MAYBE_CODE = /\p{Nd}(?:[ \p{Pd}\u2212]*\p{Nd}){3,}|(?=[A-Z]{0,3}\p{Nd})[A-Z\p{Nd}]{4}/gu;
 const MAYBE_CODE_REACH = 200;
 
 // As the AI may read it: a line summary closes up white space before it cuts, and a model reads
-// full-width digits and sees past invisible characters.
-const asRead = (value, max) => String(value || '').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').slice(0, max).normalize('NFKC');
+// full-width letters and sees past invisible characters. Not NFKC, which takes quadratic time over
+// a run of combining marks.
+const asRead = (value, max) => String(value || '')
+  .replace(/[\p{Cf}\p{M}]+/gu, '')
+  .replace(/\s+/g, ' ')
+  .slice(0, max)
+  .replace(/[\uff01-\uff5e]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
 
 export function mayCarryCode(subject, body) {
   const text = `${asRead(subject, 200)}\n${asRead(body, AI_ACTION_CONTENT_MAX)}`;
-  const keywords = [...text.matchAll(CODE_KEYWORDS)];
+  const keywords = [...text.matchAll(MAYBE_KEYWORDS)];
   let next = 0;
   return [...text.matchAll(MAYBE_CODE)].some(({ 0: code, index }) => {
     while (next < keywords.length && keywords[next].index + keywords[next][0].length < index - MAYBE_CODE_REACH) next++;

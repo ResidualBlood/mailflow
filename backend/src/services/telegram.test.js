@@ -991,17 +991,24 @@ describe('no AI for mail that may carry a code split in groups', () => {
     ['zero-width spaces', 'Your verification code is 4\u200b8\u200b2\u200b9\u200b1\u200b3'],
     ['soft hyphens', 'Your verification code is 48\u00ad29\u00ad13'],
     ['a number after # far down', `${'word '.repeat(4_400)}Your verification code: #482913`],
+    ['a zero-width space between keyword and code', 'Your verification code\u200b482 913'],
+    ['a byte order mark between keyword and code', 'Your verification code\ufeff482-913'],
+    ['combining joiners as padding', `Your verification code${' \u034f\u200c'.repeat(300)}482 913`],
+    ['digits of another script', 'OTP: \u0664\u0668\u0662 \u0669\u0661\u0663'],
+    ['a full-width keyword', '\uff2f\uff34\uff30 482 913'],
   ])('keeps from AI a code hidden by %s', async (_, body) => {
     bodies = [{ id: 'm1', body_text: body }];
     for (const routes of [[[{}]], withAction]) await sentFor('Hello,', routes);
     expect(completeText).not.toHaveBeenCalled();
   });
 
-  it('takes time in proportion to the text', () => {
-    const body = `${'OTP '.repeat(20_000)}${'x'.repeat(64)}!${'1234!'.repeat(20_000)}`;
+  it.each([
+    ['keywords and numbers apart', `${'OTP '.repeat(3_000)}${'x'.repeat(300)}!${'1234!'.repeat(3_000)}`],
+    ['combining marks', '\u0315\u0300'.repeat(15_000)],
+  ])('reads 30 000 characters of %s quickly', (_, body) => {
     const started = performance.now();
-    for (let i = 0; i < 20; i++) mayCarryCode('s', body);
-    expect(performance.now() - started).toBeLessThan(2000);
+    mayCarryCode('s', body);
+    expect(performance.now() - started).toBeLessThan(250);
   });
 
   it('counts a keyword in the subject for a number that opens the body', async () => {

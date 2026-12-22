@@ -2695,7 +2695,7 @@
     "empty": "No Telegram destinations yet. Add one to start receiving notifications.",
     "excerptLength": "Excerpt length (characters)",
     "batchLimit": "Messages per sync",
-    "limitsHelp": "An excerpt length of 0 leaves the excerpt out. When one sync brings more mail than the message limit, a count is sent followed by the latest messages.",
+    "limitsHelp": "An excerpt length of 0 leaves the excerpt out. When one sync brings more mail than the message limit, the latest messages are sent and a summary counts the mail and lists the senders and subjects of the rest.",
     "splitLong": "Split long messages into parts",
     "markReadAfterPush": "Mark as read after pushing",
     "markReadAfterPushHelp": "Once Telegram accepts a message's notification, or a summary message that lists it, the mail is marked read here and on the mail server. Mail a summary only counts stays unread.",

@@ -2695,7 +2695,7 @@
     "empty": "Noch keine Telegram-Ziele. Füge eines hinzu, um Benachrichtigungen zu erhalten.",
     "excerptLength": "Auszugslänge (Zeichen)",
     "batchLimit": "Nachrichten pro Synchronisierung",
-    "limitsHelp": "Eine Auszugslänge von 0 lässt den Auszug weg. Bringt eine Synchronisierung mehr E-Mails als das Nachrichtenlimit, wird eine Anzahl gesendet und danach die neuesten Nachrichten.",
+    "limitsHelp": "Eine Auszugslänge von 0 lässt den Auszug weg. Bringt eine Synchronisierung mehr E-Mails als das Nachrichtenlimit, werden die neuesten Nachrichten gesendet und eine Zusammenfassung nennt die Anzahl sowie Absender und Betreff der übrigen.",
     "splitLong": "Lange Nachrichten in Teile aufteilen",
     "markReadAfterPush": "Nach dem Senden als gelesen markieren",
     "markReadAfterPushHelp": "Sobald Telegram die Benachrichtigung zu einer Nachricht oder eine Sammelnachricht, die sie auflistet, annimmt, wird die Mail hier und auf dem Mailserver als gelesen markiert. Nur gezählte Mails bleiben ungelesen.",

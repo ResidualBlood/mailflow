@@ -2718,7 +2718,7 @@
     "empty": "Zatím žádné cíle Telegramu. Přidejte jeden a začněte dostávat upozornění.",
     "excerptLength": "Délka úryvku (znaky)",
     "batchLimit": "Zpráv na synchronizaci",
-    "limitsHelp": "Délka úryvku 0 úryvek vynechá. Když jedna synchronizace přinese víc pošty, než je limit zpráv, pošle se počet a po něm nejnovější zprávy.",
+    "limitsHelp": "Délka úryvku 0 úryvek vynechá. Když jedna synchronizace přinese víc pošty, než je limit zpráv, pošlou se nejnovější zprávy a souhrn s počtem a seznamem odesílatelů a předmětů ostatních.",
     "splitLong": "Dělit dlouhé zprávy na části",
     "markReadAfterPush": "Po odeslání označit jako přečtené",
     "markReadAfterPushHelp": "Jakmile Telegram přijme oznámení o zprávě nebo souhrn, který ji uvádí, pošta se označí jako přečtená zde i na poštovním serveru. Pošta pouze započtená do souhrnu zůstane nepřečtená.",

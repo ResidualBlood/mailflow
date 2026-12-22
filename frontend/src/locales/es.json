@@ -2695,7 +2695,7 @@
     "empty": "Aún no hay destinos de Telegram. Añade uno para empezar a recibir notificaciones.",
     "excerptLength": "Longitud del extracto (caracteres)",
     "batchLimit": "Mensajes por sincronización",
-    "limitsHelp": "Una longitud de extracto de 0 omite el extracto. Cuando una sincronización trae más correo que el límite de mensajes, se envía un recuento seguido de los mensajes más recientes.",
+    "limitsHelp": "Una longitud de extracto de 0 omite el extracto. Cuando una sincronización trae más correo que el límite de mensajes, se envían los más recientes y un resumen da el recuento y lista remitente y asunto de los demás.",
     "splitLong": "Dividir los mensajes largos en partes",
     "markReadAfterPush": "Marcar como leído tras enviarlo",
     "markReadAfterPushHelp": "En cuanto Telegram acepta la notificación de un mensaje, o un resumen que lo incluye en su lista, el correo se marca como leído aquí y en el servidor de correo. El correo que solo se cuenta sigue sin leer.",

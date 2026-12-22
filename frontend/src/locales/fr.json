@@ -2695,7 +2695,7 @@
     "empty": "Aucune destination Telegram pour l’instant. Ajoutez-en une pour recevoir des notifications.",
     "excerptLength": "Longueur de l’extrait (caractères)",
     "batchLimit": "Messages par synchronisation",
-    "limitsHelp": "Une longueur d’extrait de 0 omet l’extrait. Quand une synchronisation apporte plus de messages que la limite, un décompte est envoyé, suivi des messages les plus récents.",
+    "limitsHelp": "Une longueur d’extrait de 0 omet l’extrait. Quand une synchronisation apporte plus de messages que la limite, les plus récents sont envoyés et un récapitulatif en donne le nombre et liste l’expéditeur et l’objet des autres.",
     "splitLong": "Découper les longs messages en plusieurs parties",
     "markReadAfterPush": "Marquer comme lu après l’envoi",
     "markReadAfterPushHelp": "Dès que Telegram accepte la notification d’un message, ou un récapitulatif qui le cite, le courriel est marqué comme lu ici et sur le serveur de messagerie. Les courriels seulement comptés restent non lus.",

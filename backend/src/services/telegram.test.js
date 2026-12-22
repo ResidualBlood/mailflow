@@ -65,6 +65,8 @@ beforeEach(() => {
 afterEach(() => { logs.restore(); clearTelegramQueues(); clearTelegramAnnouncements(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 const mail = { id: 'm1', fromName: 'Alice', fromEmail: 'alice@example.com', subject: 'Your login', snippet: 'Your verification code is 482913. It expires in 10 minutes.' };
+// The same mail without a code, for everything that expects AI: mail with a code gets none.
+const note = { ...mail, snippet: 'Please send the Q3 numbers by Friday.' };
 const send = (alertMessages = [mail], routes = []) => notifyTelegram({ userId: 'u1', accountName: 'Work <me@work.example>', alertMessages, routes });
 const messagesSent = () => fetchMock.mock.calls.filter(([url]) => url.endsWith('/sendMessage')).map(([, init]) => JSON.parse(init.body));
 const edits = () => fetchMock.mock.calls.filter(([url]) => url.endsWith('/editMessageText')).map(([, init]) => JSON.parse(init.body));
@@ -146,47 +148,45 @@ describe('message formatting', () => {
 
 
 describe('new mail delivery', () => {
-  it('sends account, sender, subject, excerpt and code at once, then adds the one-line summary by editing the message', async () => {
+  it('sends account, sender, subject and excerpt at once, then adds the one-line summary by editing the message', async () => {
     counting();
-    const result = await send();
+    const result = await send([note]);
     const [main] = messagesSent();
     expect(fetchMock.mock.calls[0][0]).toBe(`https://api.telegram.org/bot${TOKEN}/sendMessage`);
     expect(main).toMatchObject({ chat_id: '42', parse_mode: 'HTML' });
     expect(main.text).toContain('<b>Work &lt;me@work.example&gt;</b>');
     expect(main.text).toContain('Alice &lt;alice@example.com&gt;');
     expect(main.text).toContain('<b>Your login</b>');
-    expect(main.text).toContain('<blockquote>Your verification code is 482913.');
-    expect(main.text).toContain('<code>482913</code>');
+    expect(main.text).toContain('<blockquote>Please send the Q3 numbers by Friday.');
     expect(main.text).not.toContain('🤖');
     const [edit] = edits();
     expect(edit).toMatchObject({ chat_id: '42', message_id: 1, parse_mode: 'HTML' });
     expect(edit.text).toContain('<i>Alice asks for the Q3 numbers by Friday.</i>');
-    expect(edit.text).toContain('<code>482913</code>');
+    expect(edit.text).toContain('<blockquote>Please send the Q3 numbers by Friday.');
     expect(result).toEqual({ deliveries: [{ destinationId: DEFAULT_ID, messageId: 'm1', sent: [{ message_id: 1 }], edited: true }] });
-    expect(promptOf(completeText.mock.calls[0])).toContain('Your verification code is 482913');
+    expect(promptOf(completeText.mock.calls[0])).toContain('Please send the Q3 numbers');
     expect(completeText.mock.calls[0][1].maxTokens).toBe(200);
     expect(query).toHaveBeenCalledWith(expect.stringContaining('failures + 1 >= 5'), [DEFAULT_ID, 'rev-1', null]);
     expect(logs.info).toHaveBeenCalledWith(expect.stringMatching(/^Telegram notification for message m1 reached destination .* after \d+ ms$/));
   });
-  it('uses the stored body for the code and the summary', async () => {
-    bodies = [{ id: 'm1', body_text: 'Hello,\n\nPlease sign in with code 7Q4ZK9 below.' }];
+  it('uses the stored body for the summary', async () => {
+    bodies = [{ id: 'm1', body_text: 'Hello,\n\nThe report is due on Friday.' }];
     await send([{ ...mail, snippet: 'Hello,' }]);
-    expect(messagesSent()[0].text).toContain('<code>7Q4ZK9</code>');
-    expect(promptOf(completeText.mock.calls[0])).toContain('7Q4ZK9');
+    expect(promptOf(completeText.mock.calls[0])).toContain('The report is due on Friday.');
   });
   it('asks for the summary in the user\'s interface language', async () => {
     prefs.language = 'zhCN';
-    await send();
+    await send([note]);
     expect(completeText.mock.calls[0][0][0]).toEqual({ role: 'system', content: aiLanguageInstruction('zhCN') });
   });
   it('leaves the notification as sent when AI is unavailable or fails, and logs the failure', async () => {
     getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
-    await send();
+    await send([note]);
     expect(completeText).not.toHaveBeenCalled();
     expect(edits()).toEqual([]);
     getUserAiAccess.mockResolvedValue({ status: { enabled: true, features: {} }, allowed: true });
     completeText.mockRejectedValue(new Error('provider down'));
-    await send();
+    await send([note]);
     expect(edits()).toEqual([]);
     expect(messagesSent()).toHaveLength(2);
     expect(logs.warn).toHaveBeenCalledWith('Telegram AI summary failed for user u1: provider down');
@@ -221,7 +221,13 @@ describe('bodies not fetched during sync', () => {
     const [main] = messagesSent();
     expect(main.text).toMatch(/<blockquote>Hello, Your verification code is 604218 ?\.<\/blockquote>/);
     expect(main.text).toContain('<code>604218</code>');
-    expect(promptOf(completeText.mock.calls[0])).toContain('604218');
+    expect(completeText).not.toHaveBeenCalled();
+  });
+  it('summarizes the fetched body, and keeps its excerpt under the summary', async () => {
+    engine.fetchMessageBody.mockResolvedValue({ html: '<p>Hello,</p><p>The report is due on Friday.</p>', text: null, attachments: [] });
+    await send([bare]);
+    expect(promptOf(completeText.mock.calls[0])).toContain('The report is due on Friday.');
+    expect(edits()).toEqual([expect.objectContaining({ text: expect.stringContaining('The report is due on Friday.') })]);
   });
   it('does not fetch when the stored row already has a body or the engine declines', async () => {
     engine.prefetchBodyVerdict.mockReturnValue('never');
@@ -298,7 +304,7 @@ describe('AI after the notification', () => {
     const ai = pending();
     completeText.mockReturnValue(ai.promise);
     const third = { ...mail, id: 'm3', subject: 'Lunch', snippet: 'Lunch on Friday?' };
-    const result = send([mail, report, third], [[], [{ aiActionId: 'act-research' }], [{ ai: 'off' }]]);
+    const result = send([note, report, third], [[], [{ aiActionId: 'act-research' }], [{ ai: 'off' }]]);
     await vi.waitFor(() => expect(messagesSent()).toHaveLength(3));
     expect(messagesSent().map(b => b.text).join('\n')).not.toContain('🤖');
     await vi.waitFor(() => expect(completeText).toHaveBeenCalledTimes(2));
@@ -546,7 +552,7 @@ describe('second review', () => {
   it('drops a queued summary edit once its destination is disabled during a 429', async () => {
     vi.useFakeTimers();
     fetchMock.mockImplementation(async url => (url.endsWith('/editMessageText') && edits().length === 1 ? fail(429, { parameters: { retry_after: 30 } }) : ok()));
-    const result = send();
+    const result = send([note]);
     await vi.advanceTimersByTimeAsync(0);
     expect(edits()).toHaveLength(1);
     row = destination({ enabled: false });
@@ -559,7 +565,7 @@ describe('second review', () => {
     vi.useFakeTimers();
     prefs.ai_actions = [action];
     fetchMock.mockImplementation(async url => (url.endsWith('/editMessageText') && edits().length === 1 ? fail(429, { parameters: { retry_after: 30 } }) : ok()));
-    const result = send([mail], [[{ aiActionId: 'act-research' }]]);
+    const result = send([note], [[{ aiActionId: 'act-research' }]]);
     await vi.advanceTimersByTimeAsync(0);
     expect(edits()).toHaveLength(1);
     row = destination({ enabled: false });
@@ -573,7 +579,7 @@ describe('second review', () => {
   it('starts AI without waiting for the delivery status to be saved', async () => {
     const lookups = query.getMockImplementation();
     query.mockImplementation((sql, params) => (sql.includes('failures + 1 >= 5') ? new Promise(() => {}) : lookups(sql, params)));
-    send();
+    send([note]);
     await vi.waitFor(() => expect(completeText).toHaveBeenCalled());
   });
 });
@@ -761,7 +767,7 @@ describe('long messages', () => {
     prefs.ai_actions = [{ id: 'a', label: 'Analysis', prompt: 'Explain' }];
     completeText.mockResolvedValue(longAnalysis);
     counting();
-    const result = send([mail], [[{ aiActionId: 'a' }]]);
+    const result = send([note], [[{ aiActionId: 'a' }]]);
     await vi.advanceTimersByTimeAsync(0);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(PART_GAP_MS - 1);
@@ -805,7 +811,7 @@ describe('long messages', () => {
     dests = [destination({ split_long: false })];
     prefs.ai_actions = [{ id: 'a', label: 'Analysis', prompt: 'Explain' }];
     completeText.mockResolvedValue(longAnalysis);
-    await send([mail], [[{ aiActionId: 'a' }]]);
+    await send([note], [[{ aiActionId: 'a' }]]);
     expect(messagesSent()).toHaveLength(2);
     const reply = messagesSent()[1].text;
     expect(visibleLength(reply)).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
@@ -865,6 +871,58 @@ describe('forum topics', () => {
 });
 
 
+describe('no AI for mail with a verification code', () => {
+  const CODES = '00000000-0000-4000-8000-0000000000c1';
+  const action = { id: 'act-research', label: 'Research note', prompt: 'Explain' };
+  const codes = () => destination({ id: CODES, name: 'Codes', is_default: false, receives_codes: true, message_thread_id: '9', revision: 'rev-codes' });
+  const noAi = () => {
+    expect(getUserAiAccess).not.toHaveBeenCalled();
+    expect(completeText).not.toHaveBeenCalled();
+    expect(edits()).toEqual([]);
+  };
+  beforeEach(() => { prefs.ai_actions = [action]; counting(); });
+
+  for (const [name, route] of [
+    ['the one-line summary', {}],
+    ['a rule that turned AI on', { ai: 'on' }],
+    ['a rule\'s AI action', { ai: 'on', aiActionId: 'act-research' }],
+  ]) {
+    it(`sends the code and skips ${name}`, async () => {
+      await send([mail], [[route]]);
+      expect(messagesSent()).toHaveLength(1);
+      expect(messagesSent()[0].text).toContain('<code>482913</code>');
+      noAi();
+    });
+  }
+  it('finds the code in the stored body and skips the AI action', async () => {
+    bodies = [{ id: 'm1', body_text: 'Please sign in with code 7Q4ZK9 below.' }];
+    await send([{ ...mail, snippet: 'Hello,' }], [[{ aiActionId: 'act-research' }]]);
+    expect(messagesSent()[0].text).toContain('<code>7Q4ZK9</code>');
+    noAi();
+  });
+  it('skips AI for the code destination\'s copy of mail a rule routes with an AI action', async () => {
+    dests = [destination(), codes()];
+    await send([mail], [[{ ai: 'on', aiActionId: 'act-research' }]]);
+    expect(messagesSent().map(b => b.message_thread_id)).toEqual([9]);
+    noAi();
+  });
+  it('skips AI too when the code destination refuses the mail and it goes where it was routed', async () => {
+    dests = [destination(), codes()];
+    fetchMock.mockImplementation(async (url, init) => (JSON.parse(init.body).message_thread_id === 9
+      ? fail(400, { description: 'Bad Request: message thread not found' }) : ok()));
+    await send([mail], [[{ ai: 'on', aiActionId: 'act-research' }]]);
+    expect(messagesSent().map(b => b.message_thread_id ?? null)).toEqual([9, null]);
+    noAi();
+  });
+  it('still runs AI for the mail without a code in the same batch', async () => {
+    const plain = { ...mail, id: 'm2', subject: 'Weekly digest', snippet: 'Markets were calm this week.' };
+    await send([mail, plain]);
+    expect(completeText).toHaveBeenCalledTimes(1);
+    expect(promptOf(completeText.mock.calls[0])).toContain('Markets were calm');
+    expect(edits()).toEqual([expect.objectContaining({ text: expect.stringContaining('Weekly digest') })]);
+  });
+});
+
 describe('verification code destination', () => {
   const GROUP = '-1001234567890';
   const CODES = '00000000-0000-4000-8000-0000000000c1';
@@ -878,12 +936,9 @@ describe('verification code destination', () => {
     expect(messagesSent()).toHaveLength(1);
     expect(messagesSent()[0]).toMatchObject({ chat_id: GROUP, message_thread_id: 9 });
   });
-  it('gives that code message everything the default one had: source, sender, subject, excerpt, code, then the summary', async () => {
+  it('gives that code message everything the default one had: source, sender, subject, excerpt and code', async () => {
     dests = [destination({ chat_id: GROUP }), codes()];
-    const ai = pending();
-    completeText.mockReturnValue(ai.promise);
-    const result = send([mail]);
-    await vi.waitFor(() => expect(messagesSent()).toHaveLength(1));
+    await send([mail]);
     const [codeBody] = messagesSent();
     expect(codeBody.message_thread_id).toBe(9);
     expect(codeBody.text).toContain('<b>Work &lt;me@work.example&gt;</b>');
@@ -891,13 +946,6 @@ describe('verification code destination', () => {
     expect(codeBody.text).toContain('<b>Your login</b>');
     expect(codeBody.text).toContain('<code>482913</code>');
     expect(codeBody.text).toContain('<blockquote>Your verification code is 482913.');
-    ai.release('Your login code.');
-    await result;
-    expect(edits()).toHaveLength(1);
-    expect(edits()[0]).toMatchObject({ chat_id: GROUP, message_id: 1 });
-    expect(edits()[0].text).toContain('<i>Your login code.</i>');
-    expect(edits()[0].text).toContain('<blockquote>Your verification code is 482913.');
-    expect(completeText).toHaveBeenCalledTimes(1);
   });
   it('sends that mail to the default once, with a warning, when the code topic refuses it for good', async () => {
     dests = [destination({ chat_id: GROUP }), codes()];
@@ -907,7 +955,7 @@ describe('verification code destination', () => {
     const fallback = messagesSent().filter(b => b.message_thread_id === undefined);
     expect(fallback).toEqual([expect.objectContaining({ chat_id: GROUP, text: expect.stringContaining('<code>482913</code>') })]);
     expect(messagesSent().filter(b => b.message_thread_id === 9)).toHaveLength(1);
-    expect(edits()).toEqual([expect.objectContaining({ chat_id: GROUP, text: expect.stringContaining('<i>Alice asks for the Q3 numbers by Friday.</i>') })]);
+    expect(edits()).toEqual([]);
     expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('sending it where it was routed instead'));
   });
   it('sends that mail to the default once when the code destination is disabled before it goes out', async () => {
@@ -932,7 +980,6 @@ describe('verification code destination', () => {
   });
   describe('mail a rule routes elsewhere', () => {
     const work = () => destination({ id: VIP, name: 'Work', is_default: false, chat_id: GROUP, message_thread_id: '5', revision: 'rev-work' });
-    const action = { id: 'act-research', label: 'Research note', prompt: 'Explain' };
     beforeEach(() => { dests = [destination({ chat_id: GROUP }), codes(), work()]; });
 
     it('sends mail with a code only to the code topic, once, headed by the rule\'s label', async () => {
@@ -941,18 +988,6 @@ describe('verification code destination', () => {
       expect(messagesSent()[0]).toMatchObject({ chat_id: GROUP, message_thread_id: 9 });
       expect(messagesSent()[0].text.split('\n')[0]).toBe('🏷 <b>公司</b>');
       expect(messagesSent()[0].text).toContain('<code>482913</code>');
-    });
-    it('follows the rule\'s AI: an AI action edits the code topic notification', async () => {
-      prefs.ai_actions = [action];
-      counting();
-      completeText.mockResolvedValue('A research note.');
-      await send([mail], [[{ destinationId: VIP, label: '研报', ai: 'on', aiActionId: action.id }]]);
-      const sent = messagesSent();
-      expect(sent.map(b => b.message_thread_id)).toEqual([9]);
-      expect(sent[0].text.split('\n')[0]).toBe('🏷 <b>研报</b>');
-      expect(edits()).toHaveLength(1);
-      expect(edits()[0]).toMatchObject({ message_id: 1 });
-      expect(edits()[0].text).toContain('A research note.');
     });
     it('sends it to the rule\'s topic once instead when the code topic refuses it for good', async () => {
       fetchMock.mockImplementation(async (url, init) => (JSON.parse(init.body).message_thread_id === 9

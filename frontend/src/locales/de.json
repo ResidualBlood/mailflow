@@ -2656,7 +2656,7 @@
   },
   "telegram": {
     "title": "Telegram-Benachrichtigungen",
-    "description": "Sendet neue E-Mails über deine eigenen Bots an Telegram-Chats: Konto, Absender, Betreff, einen Auszug, einen erkannten Bestätigungscode und, wenn KI verfügbar ist, eine Zusammenfassung. E-Mails gehen an das Standardziel, außer die Aktion „Benachrichtigen“ einer Posteingangsregel schickt sie woandershin; Regeln, die eine Nachricht stummschalten, schalten sie auch hier stumm. Auszug und Zusammenfassung enthalten Nachrichteninhalt.",
+    "description": "Sendet neue E-Mails über deine eigenen Bots an Telegram-Chats: Konto, Absender, Betreff, einen Auszug, einen erkannten Bestätigungscode und, wenn KI verfügbar ist, eine Zusammenfassung. E-Mails gehen an das Standardziel, außer die Aktion „Benachrichtigen“ einer Posteingangsregel schickt sie woandershin; Regeln, die eine Nachricht stummschalten, schalten sie auch hier stumm. Auszug und Zusammenfassung enthalten Nachrichteninhalt. Eine Nachricht mit Bestätigungscode geht nie an die KI.",
     "enable": "Benachrichtigungen an dieses Ziel senden",
     "token": "Bot-Token",
     "chatId": "Chat-ID, @Benutzername oder Themenlink",

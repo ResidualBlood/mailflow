@@ -2656,7 +2656,7 @@
   },
   "telegram": {
     "title": "Notifications Telegram",
-    "description": "Envoie les nouveaux messages vers des discussions Telegram via vos propres bots : compte, expéditeur, objet, un extrait, un code de vérification éventuel et, si l’IA est disponible, un résumé. Les messages vont à la destination par défaut, sauf si l’action « M’avertir » d’une règle de réception les envoie ailleurs ; les règles qui rendent un message silencieux le rendent aussi silencieux ici. L’extrait et le résumé contiennent le contenu du message.",
+    "description": "Envoie les nouveaux messages vers des discussions Telegram via vos propres bots : compte, expéditeur, objet, un extrait, un code de vérification éventuel et, si l’IA est disponible, un résumé. Les messages vont à la destination par défaut, sauf si l’action « M’avertir » d’une règle de réception les envoie ailleurs ; les règles qui rendent un message silencieux le rendent aussi silencieux ici. L’extrait et le résumé contiennent le contenu du message. Un message contenant un code de vérification n’est jamais transmis à l’IA.",
     "enable": "Envoyer les notifications à cette destination",
     "token": "Jeton du bot",
     "chatId": "ID de discussion, @nom ou lien de sujet",

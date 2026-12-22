@@ -2656,7 +2656,7 @@
   },
   "telegram": {
     "title": "Notifiche Telegram",
-    "description": "Invia la nuova posta alle chat di Telegram tramite i tuoi bot: account, mittente, oggetto, un estratto, eventuali codici di verifica e, se l’IA è disponibile, un riepilogo. La posta va alla destinazione predefinita, a meno che l’azione «Avvisami» di una regola della posta in arrivo la invii altrove; le regole che silenziano un messaggio lo silenziano anche qui. L’estratto e il riepilogo contengono il contenuto del messaggio.",
+    "description": "Invia la nuova posta alle chat di Telegram tramite i tuoi bot: account, mittente, oggetto, un estratto, eventuali codici di verifica e, se l’IA è disponibile, un riepilogo. La posta va alla destinazione predefinita, a meno che l’azione «Avvisami» di una regola della posta in arrivo la invii altrove; le regole che silenziano un messaggio lo silenziano anche qui. L’estratto e il riepilogo contengono il contenuto del messaggio. Un messaggio con un codice di verifica non viene mai inviato all’IA.",
     "enable": "Invia notifiche a questa destinazione",
     "token": "Token del bot",
     "chatId": "ID chat, @nome utente o link all’argomento",

@@ -2679,7 +2679,7 @@
   },
   "telegram": {
     "title": "Powiadomienia Telegram",
-    "description": "Wysyła nową pocztę do czatów Telegram przez Twoje boty: konto, nadawcę, temat, fragment, wykryty kod weryfikacyjny oraz, gdy AI jest dostępne, podsumowanie. Poczta trafia do domyślnego miejsca docelowego, chyba że akcja „Powiadom mnie” reguły skrzynki odbiorczej wyśle ją gdzie indziej; reguły wyciszające wiadomość wyciszają ją także tutaj. Fragment i podsumowanie zawierają treść wiadomości.",
+    "description": "Wysyła nową pocztę do czatów Telegram przez Twoje boty: konto, nadawcę, temat, fragment, wykryty kod weryfikacyjny oraz, gdy AI jest dostępne, podsumowanie. Poczta trafia do domyślnego miejsca docelowego, chyba że akcja „Powiadom mnie” reguły skrzynki odbiorczej wyśle ją gdzie indziej; reguły wyciszające wiadomość wyciszają ją także tutaj. Fragment i podsumowanie zawierają treść wiadomości. Wiadomość z kodem weryfikacyjnym nigdy nie trafia do AI.",
     "enable": "Wysyłaj powiadomienia do tego miejsca",
     "token": "Token bota",
     "chatId": "ID czatu, @nazwa lub link do wątku",

@@ -2656,7 +2656,7 @@
   },
   "telegram": {
     "title": "Telegram notifications",
-    "description": "Send new mail to Telegram chats through your own bots: account, sender, subject, an excerpt, any verification code and, when AI is available, a summary. Mail goes to the default destination unless an inbox rule's “Notify me” action sends it elsewhere; rules that silence a message also silence it here. The excerpt and the summary contain message content.",
+    "description": "Send new mail to Telegram chats through your own bots: account, sender, subject, an excerpt, any verification code and, when AI is available, a summary. Mail goes to the default destination unless an inbox rule's “Notify me” action sends it elsewhere; rules that silence a message also silence it here. The excerpt and the summary contain message content. Mail with a verification code is never given to AI.",
     "enable": "Send notifications to this destination",
     "token": "Bot token",
     "chatId": "Chat ID, @username or topic link",

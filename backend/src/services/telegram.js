@@ -892,10 +892,11 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
   };
 
   // whole: the notification went out complete, as the one message that an edit can then replace.
+  // Mail with a verification code is never given to an AI provider, whatever its rule asks.
   const followUp = async (target, item, content, fields, sent, whole) => {
     const mode = aiMode(item.route);
     const text = content.text || content.snippet;
-    if (mode === 'off' || !text) return {};
+    if (content.code || mode === 'off' || !text) return {};
     const input = { subject: alertMessages[item.index].subject, from: senders[item.index], content: text };
     let action = null;
     if (item.route.aiActionId) {
@@ -1017,9 +1018,10 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
     return (await Promise.all(sends)).filter(Boolean);
   };
 
-  // Mail with a code goes only to the code destination, with the label and AI of where it was
-  // routed (the entry for the code topic itself first, else the first rule's), or with neither when
-  // nothing routed it. Should the code destination refuse it for good, it goes where it was routed.
+  // Mail with a code goes only to the code destination, with the label of where it was routed (the
+  // entry for the code topic itself first, else the first rule's), or with none when nothing routed
+  // it, and never with AI (followUp). Should the code destination refuse it for good, it goes where
+  // it was routed.
   const deliverCode = async index => {
     const codeChat = chatKey(codeTarget.row);
     const others = routed[index].filter(r => chatKey(r.target.row) !== codeChat);

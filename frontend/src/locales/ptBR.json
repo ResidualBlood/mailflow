@@ -2656,7 +2656,7 @@
   },
   "telegram": {
     "title": "Notificações do Telegram",
-    "description": "Envia os novos e-mails para chats do Telegram pelos seus próprios bots: conta, remetente, assunto, um trecho, qualquer código de verificação e, quando a IA está disponível, um resumo. Os e-mails vão para o destino padrão, a menos que a ação “Notificar-me” de uma regra da caixa de entrada os envie para outro; regras que silenciam uma mensagem também a silenciam aqui. O trecho e o resumo contêm o conteúdo da mensagem.",
+    "description": "Envia os novos e-mails para chats do Telegram pelos seus próprios bots: conta, remetente, assunto, um trecho, qualquer código de verificação e, quando a IA está disponível, um resumo. Os e-mails vão para o destino padrão, a menos que a ação “Notificar-me” de uma regra da caixa de entrada os envie para outro; regras que silenciam uma mensagem também a silenciam aqui. O trecho e o resumo contêm o conteúdo da mensagem. Um e-mail com código de verificação nunca é enviado à IA.",
     "enable": "Enviar notificações para este destino",
     "token": "Token do bot",
     "chatId": "ID do chat, @nome ou link do tópico",

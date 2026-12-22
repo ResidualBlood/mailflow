@@ -2679,7 +2679,7 @@
   },
   "telegram": {
     "title": "Oznámení Telegram",
-    "description": "Posílá novou poštu do chatů Telegramu přes vaše vlastní boty: účet, odesílatele, předmět, úryvek, případný ověřovací kód a, je-li k dispozici AI, shrnutí. Pošta jde do výchozího cíle, pokud ji akce „Upozornit mě“ pravidla doručené pošty nepošle jinam; pravidla, která zprávu ztiší, ji ztiší i zde. Úryvek a shrnutí obsahují obsah zprávy.",
+    "description": "Posílá novou poštu do chatů Telegramu přes vaše vlastní boty: účet, odesílatele, předmět, úryvek, případný ověřovací kód a, je-li k dispozici AI, shrnutí. Pošta jde do výchozího cíle, pokud ji akce „Upozornit mě“ pravidla doručené pošty nepošle jinam; pravidla, která zprávu ztiší, ji ztiší i zde. Úryvek a shrnutí obsahují obsah zprávy. Zpráva s ověřovacím kódem se AI nikdy neposílá.",
     "enable": "Posílat upozornění do tohoto cíle",
     "token": "Token bota",
     "chatId": "ID chatu, @jméno nebo odkaz na téma",

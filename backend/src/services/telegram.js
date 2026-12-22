@@ -81,6 +81,37 @@ export function extractVerificationCode(text) {
   return best?.code || null;
 }
 
+// Only decides what AI may not see, so it errs towards yes: a miss hands a code to a provider, a
+// false alarm costs a summary. Topic and the code shown stay with extractVerificationCode.
+// A digit or a CJK character may touch a keyword, as in text taken from HTML; a Latin letter may not.
+const MAYBE_KEYWORDS = new RegExp(CODE_KEYWORDS.source.replace(/\\b(\w+)\\b/g, '(?<![A-Za-z])$1s?(?![A-Za-z])'), 'gi');
+const MAYBE_CODE = /\p{Nd}(?:[ \p{Pd}\u2212]*\p{Nd}){3,}|(?=[A-Z]{0,3}\p{Nd})[A-Z\p{Nd}]{4}/gu;
+const MAYBE_CODE_REACH = 200;
+
+// As the AI may read it: a line summary closes up white space before it cuts, and a model reads
+// full-width letters and sees past invisible characters. Not NFKC, which takes quadratic time over
+// a run of combining marks.
+const asRead = (value, max, gap) => String(value || '')
+  .replace(/\p{M}+/gu, '')
+  .replace(/\p{Cf}+/gu, gap)
+  .replace(/\s+/g, ' ')
+  .slice(0, max)
+  .replace(/[\uff01-\uff5e]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+
+function keywordNearCode(text) {
+  const keywords = [...text.matchAll(MAYBE_KEYWORDS)];
+  let next = 0;
+  return [...text.matchAll(MAYBE_CODE)].some(({ 0: code, index }) => {
+    while (next < keywords.length && keywords[next].index + keywords[next][0].length < index - MAYBE_CODE_REACH) next++;
+    return next < keywords.length && keywords[next].index <= index + code.length + MAYBE_CODE_REACH;
+  });
+}
+
+// An invisible character may sit inside a keyword or stand where a space would, so both are read.
+export function mayCarryCode(subject, body) {
+  return ['', ' '].some(gap => keywordNearCode(`${asRead(subject, 200, gap)}\n${asRead(body, AI_ACTION_CONTENT_MAX, gap)}`));
+}
+
 const flat = (value, max) => clip(String(value ?? '').replace(/\s+/g, ' ').trim(), max);
 
 const locales = {
@@ -892,11 +923,16 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
   };
 
   // whole: the notification went out complete, as the one message that an edit can then replace.
-  // Mail with a verification code is never given to an AI provider, whatever its rule asks.
+  // Mail that has, or may have, a verification code is never given to an AI provider, whatever its
+  // rule asks.
   const followUp = async (target, item, content, fields, sent, whole) => {
     const mode = aiMode(item.route);
     const text = content.text || content.snippet;
     if (content.code || mode === 'off' || !text) return {};
+    if (mayCarryCode(alertMessages[item.index].subject, text)) {
+      console.info(`Telegram AI skipped for message ${alertMessages[item.index].id}: it may carry a verification code`);
+      return {};
+    }
     const input = { subject: alertMessages[item.index].subject, from: senders[item.index], content: text };
     let action = null;
     if (item.route.aiActionId) {

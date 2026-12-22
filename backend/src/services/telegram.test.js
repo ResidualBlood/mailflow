@@ -15,7 +15,7 @@ import { aiLanguageInstruction } from './aiLanguage.js';
 import { telegramHtmlToPlain } from './telegramMarkdown.js';
 import { snippetFromBody } from './messageParser.js';
 import {
-  clearTelegramAnnouncements, clearTelegramQueues, clip, cleanAiText, createDestination, deleteDestination, escapeHtml, extractVerificationCode, getTelegram, notifyTelegram, notifyTelegramJunk,
+  clearTelegramAnnouncements, clearTelegramQueues, clip, cleanAiText, createDestination, deleteDestination, escapeHtml, extractVerificationCode, getTelegram, mayCarryCode, notifyTelegram, notifyTelegramJunk,
   PART_GAP_MS, redactTokens, sendTelegram, sendTelegramAlert, splitTelegramHtml, telegramMessage, telegramParts, TELEGRAM_TEXT_LIMIT, updateDestination, visibleLength,
 } from './telegram.js';
 
@@ -920,6 +920,114 @@ describe('no AI for mail with a verification code', () => {
     expect(completeText).toHaveBeenCalledTimes(1);
     expect(promptOf(completeText.mock.calls[0])).toContain('Markets were calm');
     expect(edits()).toEqual([expect.objectContaining({ text: expect.stringContaining('Weekly digest') })]);
+  });
+});
+
+describe('no AI for mail that may carry a code split in groups', () => {
+  const action = { id: 'act-research', label: 'Research note', prompt: 'Explain' };
+  const codes = () => destination({ id: '00000000-0000-4000-8000-0000000000c1', name: 'Codes', is_default: false, receives_codes: true, message_thread_id: '9', revision: 'rev-codes' });
+  const withAction = [[{ ai: 'on', aiActionId: 'act-research' }]];
+  const sentFor = async (snippet, routes) => {
+    fetchMock.mockClear();
+    clearTelegramQueues();
+    clearTelegramAnnouncements();
+    await send([{ ...mail, snippet }], routes);
+    return messagesSent();
+  };
+  beforeEach(() => { prefs.ai_actions = [action]; counting(); dests = [destination(), codes()]; });
+
+  it.each([
+    'Your verification code is 482 913.',
+    'Your verification code is 482-913',
+    'Your security code: 1234 5678',
+    'Your code is\u00a0482\u00a0913',
+    'Login code: 482\u202f913',
+    'Your code is 48 29 13',
+    '验证码：482 913，5分钟内有效',
+    '您的验证码是 482–913',
+    '验证码：482 913 5分钟内有效',
+    '验证码：1234 5678 5分钟内有效',
+    '验证码：482\t913',
+    '验证码：482  913',
+    '验证码\u3000482\u3000913',
+    '验证码：482 913 15:30 前有效',
+    'OTP: 482 913 30 sec remaining',
+    '您的验证码：482 913（5分钟内有效）',
+    'Enter this code to sign in.\n\n482 913\n\nIt expires soon.',
+    'Your one-time passcode\n  1234 5678  \nDo not share it.',
+    '482 913 is your Google verification code',
+    '482-913 是您的登录码',
+    '482 913\nUse this code to continue.',
+    'Use the code below to sign in to your account:\n482 913',
+    'Your login code: **** 1234 5678 ****',
+    '验证码：482 913。客服电话：010-1234 5678',
+    'Your security code for card ending in 1234 is 482 913',
+    'Your OTP is 482 913 for card XXXX 1234.',
+    'Your verification code is 482 913. Total: USD 1250.',
+  ])('gives %j to no AI and sends it as before', async snippet => {
+    const before = await sentFor(snippet, [[{ ai: 'off' }]]);
+    for (const routes of [[[{}]], withAction]) {
+      expect(await sentFor(snippet, routes)).toEqual(before);
+    }
+    expect(completeText).not.toHaveBeenCalled();
+    expect(edits()).toEqual([]);
+  });
+
+  it('looks at everything an AI action reads, past where the code search stops', async () => {
+    for (const code of ['482913', '482 913']) {
+      bodies = [{ id: 'm1', body_text: `${'word '.repeat(4_400)}Your verification code is ${code}.` }];
+      await sentFor('Hello,', withAction);
+    }
+    expect(completeText).not.toHaveBeenCalled();
+  });
+
+  // What a line summary reads once white space is closed up, and what a model makes of full-width
+  // digits, invisible characters and a number the code search passes over.
+  it.each([
+    ['a split padded past the reach', `Your verification code: 482${' '.repeat(300)}913`],
+    ['padding between keyword and code', `Your verification code${'\u00a0\n'.repeat(300)}482 913`],
+    ['padding past what an AI action reads', `${' '.repeat(30_000)}Your verification code is 482 913`],
+    ['full-width digits', '您的验证码：４８２　９１３'],
+    ['zero-width spaces', 'Your verification code is 4\u200b8\u200b2\u200b9\u200b1\u200b3'],
+    ['soft hyphens', 'Your verification code is 48\u00ad29\u00ad13'],
+    ['a number after # far down', `${'word '.repeat(4_400)}Your verification code: #482913`],
+    ['a zero-width space between keyword and code', 'Your verification code\u200b482 913'],
+    ['a byte order mark between keyword and code', 'Your verification code\ufeff482-913'],
+    ['combining joiners as padding', `Your verification code${' \u034f\u200c'.repeat(300)}482 913`],
+    ['digits of another script', 'OTP: \u0664\u0668\u0662 \u0669\u0661\u0663'],
+    ['a full-width keyword', '\uff2f\uff34\uff30 482 913'],
+    ['a soft hyphen inside the keyword', 'Your co\u00adde is 482 913'],
+    ['a zero-width space as the only gap before the keyword', 'Your\u200bcode\u200b482913x'],
+    ['a plural keyword', 'Your recovery codes: 4829 1375'],
+  ])('keeps from AI a code hidden by %s', async (_, body) => {
+    bodies = [{ id: 'm1', body_text: body }];
+    for (const routes of [[[{}]], withAction]) await sentFor('Hello,', routes);
+    expect(completeText).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['keywords and numbers apart', `${'OTP '.repeat(3_000)}${'x'.repeat(300)}!${'1234!'.repeat(3_000)}`],
+    ['combining marks', '\u0315\u0300'.repeat(15_000)],
+  ])('reads 30 000 characters of %s quickly', (_, body) => {
+    const started = performance.now();
+    mayCarryCode('s', body);
+    expect(performance.now() - started).toBeLessThan(250);
+  });
+
+  it('counts a keyword in the subject for a number that opens the body', async () => {
+    await send([{ ...mail, subject: 'Your sign-in code', snippet: 'Here it is: 482 913' }], withAction);
+    expect(completeText).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'Please send the Q3 numbers by Friday.',
+    'Call us on 400 820 8820 before Friday.',
+    'The code review is on Friday, room 12.',
+    `Use the code of conduct. ${'word '.repeat(60)}Call 400 820 8820.`,
+    'The footprint and Unicode notes: room 4829.',
+  ])('still summarizes %j', async snippet => {
+    await sentFor(snippet, withAction);
+    expect(completeText).toHaveBeenCalledTimes(1);
   });
 });
 

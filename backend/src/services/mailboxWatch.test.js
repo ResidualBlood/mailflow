@@ -105,6 +105,30 @@ describe('new mail watch', () => {
     expect(deps.open).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps counting failures while the sync it owes cannot run', async () => {
+    await firstLook();
+    server.INBOX = 11;
+    deps.onNewMail.mockRejectedValueOnce(new Error('login failed')).mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error('login failed'));
+    await next();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await next();
+    expect(deps.onNewMail).toHaveBeenCalledTimes(3);
+    const calls = deps.connect.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(deps.connect).toHaveBeenCalledTimes(calls);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(deps.connect).toHaveBeenCalledTimes(calls + 1);
+  });
+
+  it('does not take the EXAMINE that stop() cut off for a failure', async () => {
+    const warn = vi.spyOn(console, 'warn');
+    deps.open.mockImplementation(async () => { watch.stop(); throw new Error('closed'); });
+    await next();
+    expect(warn).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each(['NONEXISTENT', 'TRYCREATE'])('keeps watching INBOX when the server says Junk is %s', async code => {
     const gone = Object.assign(new Error('Command failed'), { responseStatus: 'NO', serverResponseCode: code });
     deps.open.mockImplementation(async (c, path) => { if (path === 'Junk') throw gone; return { uidValidity: 1n, uidNext: server[path] }; });

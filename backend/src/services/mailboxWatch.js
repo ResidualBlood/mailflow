@@ -15,7 +15,6 @@ export function startMailboxWatch({ label, intervalMs, connect, folders, open, p
   let client = null;
   let timer = null;
   let stopped = false;
-  let syncing = false;
 
   const close = () => {
     try { client?.close(); } catch { /* already closed */ }
@@ -23,20 +22,22 @@ export function startMailboxWatch({ label, intervalMs, connect, folders, open, p
   };
 
   const look = async () => {
-    // The provider is limiting the account: give the session back, the sync needs it more.
-    if (paused()) return close();
+    // Limited by the provider, or still backing off (a replaced watch may report a failure late).
+    if (paused() || Date.now() < backoff.until) return close();
     if (!client) {
       const next = await connect();
       if (next === null) stopped = true;
       client = next;
       if (stopped) return close();
     }
+    let owed = false;
     for (const [index, path] of (await folders()).entries()) {
       if (stopped) return;
       let mailbox;
       try {
         mailbox = await open(client, path);
       } catch (err) {
+        if (stopped) return; // stop() closed the session under it
         // A Junk folder renamed or deleted must not take INBOX down with it.
         if (!index || !['NONEXISTENT', 'TRYCREATE'].includes(err.serverResponseCode)) throw err;
         continue;
@@ -48,29 +49,28 @@ export function startMailboxWatch({ label, intervalMs, connect, folders, open, p
       const before = seen.get(path);
       // The first look is reported too: only the caller knows what the last sync had seen.
       if (before?.validity === now.validity && now.uidNext <= before.uidNext) continue;
-      syncing = true;
       if (await onNewMail(path, now)) seen.set(path, now);
-      syncing = false;
+      else owed = true;
     }
-    backoff.ms = 0;
+    // A sync still owed is no success yet: the next failure waits longer.
+    if (!owed && Date.now() >= backoff.until) backoff.ms = 0;
   };
+
+  const schedule = () => setTimeout(run, Math.max(intervalMs, backoff.until - Date.now()));
 
   const run = async () => {
     try {
       await look();
     } catch (err) {
       close();
-      // stop() fails the look it interrupts. A sync it does not touch, so that failure counts.
-      if (stopped && !syncing) return;
-      syncing = false;
       backoff.ms = Math.min(backoff.ms * 2 || BACKOFF_MS, BACKOFF_MAX_MS);
       backoff.until = Date.now() + backoff.ms;
       console.warn(`New mail watch for ${label} failed, next try in ${backoff.ms / 1000} s: ${extractImapError(err)}`);
     }
-    if (!stopped) timer = setTimeout(run, backoff.ms || intervalMs);
+    if (!stopped) timer = schedule();
   };
 
-  timer = setTimeout(run, Math.max(intervalMs, backoff.until - Date.now()));
+  timer = schedule();
   return {
     stop() {
       stopped = true;

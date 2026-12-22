@@ -3726,10 +3726,12 @@ export class ImapManager {
     if (synced?.validity === validity && synced.uidNext >= uidNext) return true;
     const inbox = path === 'INBOX';
     const busy = () => (inbox ? this.syncingAccounts.has(account.id) : this.onDemandSyncing.has(`${account.id}:${path}`));
-    if (busy()) return false;
     const generation = this._disconnectGeneration.get(account.id);
-    // Settings and tokens as they are now: this may run before the next tick reads them.
-    if (!(await this._refreshLiveAccount(account))) return true;
+    // Settings and tokens as they are now, before any tick. A failed read backs the watch off.
+    const { rows: [row] } = await raceTimeout(query('SELECT * FROM email_accounts WHERE id = $1 AND enabled', [account.id]), 10000, 'Watch account lookup');
+    if (!row) return true;
+    Object.assign(account, row);
+    if (busy()) return false;
     const started = Date.now();
     let claimed = false;
     // Claimed once logged in: a login that hangs must not hold up the sync on IDLE.

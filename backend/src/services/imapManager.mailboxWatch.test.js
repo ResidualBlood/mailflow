@@ -313,6 +313,38 @@ describe('the login for a watch sync', () => {
     expect(pushed()).toEqual([3]);
   });
 
+  const onAccountRead = effect => {
+    const base = query.getMockImplementation();
+    query.mockImplementation(async (sql, params) => {
+      if (sql.startsWith('SELECT * FROM email_accounts WHERE id')) {
+        query.mockImplementation(base);
+        effect();
+      }
+      return base(sql, params);
+    });
+  };
+
+  it('is not made when another sync starts while the account is read', async () => {
+    await started();
+    const login = vi.spyOn(mgr, '_syncInboxWithFreshLogin');
+    onAccountRead(() => mgr.syncingAccounts.add(account.id));
+    await round();
+    expect(login).not.toHaveBeenCalled();
+    mgr.syncingAccounts.delete(account.id);
+    await round();
+    expect(pushed()).toEqual([3]);
+  });
+
+  it('is not made with old settings when the account cannot be read', async () => {
+    await started();
+    const login = vi.spyOn(mgr, '_syncInboxWithFreshLogin');
+    onAccountRead(() => { throw new Error('database down'); });
+    await round();
+    expect(login).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(pushed()).toEqual([3]);
+  });
+
   it('syncs with the settings the database has by then', async () => {
     await started();
     const sync = vi.spyOn(mgr, 'syncMessages');
@@ -357,18 +389,24 @@ describe('a failed sync for the watch', () => {
     expect(pushed()).toEqual([3]);
   });
 
-  it('counts even when the watch was restarted while it ran', async () => {
+  it('is waited out by the watch that replaced the one it failed for', async () => {
     mgr._startMailboxWatch(account);
     await round();
     server.INBOX.push(3);
     const restore = failLogins(new Error('THROTTLED'));
     resolveForConnection.mockImplementationOnce(async () => {
       mgr._startMailboxWatch(account);
+      await new Promise(resolve => setTimeout(resolve, 1000));
       return { host: '127.0.0.1', addresses: ['127.0.0.1'], servername: null };
     });
     await round();
+    await vi.advanceTimersByTimeAsync(1000);
     restore();
-    expect(mgr._mailboxBackoffs.get(account.id).ms).toBe(60_000);
+    const count = clients.length;
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(clients).toHaveLength(count);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(pushed()).toEqual([3]);
   });
 
   it.each([

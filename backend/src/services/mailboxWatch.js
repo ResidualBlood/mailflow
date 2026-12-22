@@ -29,6 +29,7 @@ export function startMailboxWatch({ label, intervalMs, connect, folders, open, p
       if (next === null) stopped = true;
       client = next;
       if (stopped) return close();
+      if (!client) return; // a backoff began while connecting
     }
     let owed = false;
     for (const [index, path] of (await folders()).entries()) {

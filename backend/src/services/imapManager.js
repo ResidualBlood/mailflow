@@ -3704,11 +3704,18 @@ export class ImapManager {
     this._mailboxWatches.delete(accountId);
   }
 
+  // Asked right before each login of the watch: a failure can be reported while one is set up.
+  _mailboxBackingOff(accountId) {
+    return Date.now() < (this._mailboxBackoffs.get(accountId)?.until || 0);
+  }
+
   async _connectWatchSession(accountId) {
     const { rows: [row] } = await raceTimeout(query('SELECT * FROM email_accounts WHERE id = $1 AND enabled', [accountId]), 10000, 'Watch account lookup');
     if (!row) return null;
     const account = await raceTimeout(ensureFreshToken(row), 15000, 'Watch token refresh');
     const { resolved, policy } = await raceTimeout(resolveAccountHost(account), 15000, 'Watch host resolve');
+    // undefined: not now. null, above: the account is gone.
+    if (this._mailboxBackingOff(accountId)) return undefined;
     return connectImapClient(account, resolved, { policy, disableAutoIdle: true }, 30000, 'New mail watch');
   }
 
@@ -3743,7 +3750,7 @@ export class ImapManager {
       return (claimed = true);
     };
     try {
-      const result = await this._syncInboxWithFreshLogin(account, path, inbox ? 20 : 50, claim);
+      const result = await this._syncInboxWithFreshLogin(account, path, inbox ? 20 : 50, claim, () => !this._mailboxBackingOff(account.id));
       if (!claimed) return false;
       console.log(`IMAP watch: ${logAccount(account)}/${path} UIDNEXT ${uidNext} synced in ${Date.now() - started} ms`);
       if (!inbox) this.broadcast({ type: 'folders_synced', accountId: account.id }, account.user_id);
@@ -4424,11 +4431,12 @@ export class ImapManager {
     }
   }
 
-  async _syncInboxWithFreshLogin(account, folder = 'INBOX', limit = 20, ready = () => true) {
+  async _syncInboxWithFreshLogin(account, folder = 'INBOX', limit = 20, ready = () => true, mayLogin = () => true) {
     let client = null;
     try {
       const fresh = await raceTimeout(ensureFreshToken(account), 15000, 'Fresh sync token refresh');
       const { resolved, policy } = await raceTimeout(resolveAccountHost(fresh), 15000, 'Fresh sync host resolve');
+      if (!mayLogin()) return { insertedCount: 0 };
       client = await connectImapClient(fresh, resolved, { policy }, 30000, 'Fresh sync connect');
       // False syncs nothing, and the session is closed below.
       if (!ready()) return { insertedCount: 0 };

@@ -389,6 +389,58 @@ describe('a failed sync for the watch', () => {
     expect(pushed()).toEqual([3]);
   });
 
+  // The sync login of a watch that has been replaced is still on its way when the next one starts.
+  const replacedMidLogin = async () => {
+    mgr._startMailboxWatch(account);
+    await round();
+    server.INBOX.push(3);
+    const late = {};
+    resolveForConnection.mockImplementationOnce(() => {
+      mgr._startMailboxWatch(account);
+      return new Promise((_, reject) => { late.fail = async () => {
+        reject(new Error('LIMIT Rate limit hit'));
+        for (let i = 0; i < 50; i++) await null;
+      }; });
+    });
+    await round();
+    return late;
+  };
+  const waitsItOut = async () => {
+    const count = clients.length;
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(clients).toHaveLength(count);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(pushed()).toEqual([3]);
+  };
+
+  it('keeps the next watch from its sync login when it is reported during that watch\'s round', async () => {
+    const late = await replacedMidLogin();
+    const fresh = ImapFlow.getMockImplementation();
+    ImapFlow.mockImplementationOnce(function () {
+      const client = fresh();
+      const examine = client.mailboxOpen.getMockImplementation();
+      client.mailboxOpen.mockImplementationOnce(async (...args) => { await late.fail(); return examine(...args); });
+      return client;
+    });
+    const count = clients.length;
+    await round();
+    expect(clients).toHaveLength(count + 1); // the next watch's own session, and no sync login
+    expect(pushed()).toEqual([]);
+    await waitsItOut();
+  });
+
+  it('keeps the next watch from its own login when it is reported while that one is set up', async () => {
+    const late = await replacedMidLogin();
+    resolveForConnection.mockImplementationOnce(async () => {
+      await late.fail();
+      return { host: '127.0.0.1', addresses: ['127.0.0.1'], servername: null };
+    });
+    const count = clients.length;
+    await round();
+    expect(clients).toHaveLength(count);
+    await waitsItOut();
+  });
+
   it('is waited out by the watch that replaced the one it failed for', async () => {
     mgr._startMailboxWatch(account);
     await round();

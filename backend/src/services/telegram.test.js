@@ -162,6 +162,7 @@ describe('new mail delivery', () => {
     const [edit] = edits();
     expect(edit).toMatchObject({ chat_id: '42', message_id: 1, parse_mode: 'HTML' });
     expect(edit.text).toContain('<i>Alice asks for the Q3 numbers by Friday.</i>');
+    expect(edit.text).toContain('<blockquote>Please send the Q3 numbers by Friday.');
     expect(result).toEqual({ deliveries: [{ destinationId: DEFAULT_ID, messageId: 'm1', sent: [{ message_id: 1 }], edited: true }] });
     expect(promptOf(completeText.mock.calls[0])).toContain('Please send the Q3 numbers');
     expect(completeText.mock.calls[0][1].maxTokens).toBe(200);
@@ -221,6 +222,12 @@ describe('bodies not fetched during sync', () => {
     expect(main.text).toMatch(/<blockquote>Hello, Your verification code is 604218 ?\.<\/blockquote>/);
     expect(main.text).toContain('<code>604218</code>');
     expect(completeText).not.toHaveBeenCalled();
+  });
+  it('summarizes the fetched body, and keeps its excerpt under the summary', async () => {
+    engine.fetchMessageBody.mockResolvedValue({ html: '<p>Hello,</p><p>The report is due on Friday.</p>', text: null, attachments: [] });
+    await send([bare]);
+    expect(promptOf(completeText.mock.calls[0])).toContain('The report is due on Friday.');
+    expect(edits()).toEqual([expect.objectContaining({ text: expect.stringContaining('The report is due on Friday.') })]);
   });
   it('does not fetch when the stored row already has a body or the engine declines', async () => {
     engine.prefetchBodyVerdict.mockReturnValue('never');

@@ -2698,7 +2698,7 @@
     "limitsHelp": "摘录长度填 0 表示不附摘录。一次同步的邮件超过消息数上限时，先发一条计数，再发最新的几封。",
     "splitLong": "长消息分条发送",
     "markReadAfterPush": "推送成功后标为已读",
-    "markReadAfterPushHelp": "Telegram 收到这封信的通知后，邮件在这里和邮箱服务器上都标为已读。合并计数的邮件保持未读。",
+    "markReadAfterPushHelp": "Telegram 收到这封信的通知或列出它标题的汇总消息后，邮件在这里和邮箱服务器上都标为已读。汇总里只计数、没列出的邮件保持未读。",
     "archiveAfterDays": "已读后自动归档（天）",
     "archiveAfterDaysHelp": "这个目的地推送过的信，已读且推送满这么多天后从收件箱归档。留空表示不自动归档。星标的信不动；同时推到了未设天数目的地的信也不动。",
     "threadId": "话题 ID（可选）",

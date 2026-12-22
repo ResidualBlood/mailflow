@@ -2698,7 +2698,7 @@
     "limitsHelp": "Una lunghezza dell’estratto pari a 0 omette l’estratto. Quando una sincronizzazione porta più posta del limite di messaggi, viene inviato un conteggio seguito dai messaggi più recenti.",
     "splitLong": "Dividi i messaggi lunghi in parti",
     "markReadAfterPush": "Segna come letto dopo l’invio",
-    "markReadAfterPushHelp": "Appena Telegram accetta la notifica di un messaggio, la mail viene segnata come letta qui e sul server di posta. La posta solo conteggiata resta da leggere.",
+    "markReadAfterPushHelp": "Appena Telegram accetta la notifica di un messaggio, o un riepilogo che lo elenca, la mail viene segnata come letta qui e sul server di posta. La posta solo conteggiata resta da leggere.",
     "archiveAfterDays": "Archivia dopo (giorni)",
     "archiveAfterDaysHelp": "La posta letta annunciata da questa destinazione lascia la posta in arrivo dopo questo numero di giorni dalla notifica. Lascia vuoto per tenerla. La posta con stella resta, e così quella inviata anche a una destinazione senza numero.",
     "threadId": "ID argomento (facoltativo)",

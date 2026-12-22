@@ -84,17 +84,17 @@ export function extractVerificationCode(text) {
 const flat = (value, max) => clip(String(value ?? '').replace(/\s+/g, ' ').trim(), max);
 
 const locales = {
-  en: { continued: '(continued)', part: 'Part {n}', truncated: '(truncated)', analysisFailed: 'AI analysis failed: {reason}', junkFolder: '{account} Junk', junkVerdict: 'MailFlow marked as spam', fromJunk: 'From Junk', junkCodeWarning: 'From Junk: may be phishing. Check the sender before using it.', spamCodeWarning: 'Marked as spam: may be phishing. Check the sender before using it.' },
-  zhCN: { continued: '（未完待续）', part: '第 {n} 部分', truncated: '（已截断）', analysisFailed: 'AI 解读失败：{reason}', junkFolder: '{account} 垃圾箱', junkVerdict: 'MailFlow 判为垃圾', fromJunk: '来自垃圾箱', junkCodeWarning: '来自垃圾箱，可能是钓鱼，核对发件人后再用', spamCodeWarning: '被判为垃圾，可能是钓鱼，核对发件人后再用' },
-  de: { continued: '(Fortsetzung folgt)', part: 'Teil {n}', truncated: '(gekürzt)', analysisFailed: 'KI-Auswertung fehlgeschlagen: {reason}', junkFolder: '{account} Spam-Ordner', junkVerdict: 'Von MailFlow als Spam erkannt', fromJunk: 'Aus dem Spam-Ordner', junkCodeWarning: 'Aus dem Spam-Ordner: möglicherweise Phishing. Prüfen Sie den Absender, bevor Sie ihn verwenden.', spamCodeWarning: 'Als Spam erkannt: möglicherweise Phishing. Prüfen Sie den Absender, bevor Sie ihn verwenden.' },
-  fr: { continued: '(à suivre)', part: 'Partie {n}', truncated: '(tronqué)', analysisFailed: 'Échec de l’analyse IA : {reason}', junkFolder: 'Indésirables {account}', junkVerdict: 'Classé comme spam par MailFlow', fromJunk: 'Depuis les indésirables', junkCodeWarning: 'Depuis les indésirables : peut-être de l’hameçonnage. Vérifiez l’expéditeur avant de l’utiliser.', spamCodeWarning: 'Classé comme spam : peut-être de l’hameçonnage. Vérifiez l’expéditeur avant de l’utiliser.' },
-  es: { continued: '(continúa)', part: 'Parte {n}', truncated: '(truncado)', analysisFailed: 'Falló el análisis de IA: {reason}', junkFolder: 'Correo no deseado de {account}', junkVerdict: 'MailFlow lo marcó como spam', fromJunk: 'Del correo no deseado', junkCodeWarning: 'Del correo no deseado: puede ser phishing. Comprueba el remitente antes de usarlo.', spamCodeWarning: 'Marcado como spam: puede ser phishing. Comprueba el remitente antes de usarlo.' },
-  it: { continued: '(continua)', part: 'Parte {n}', truncated: '(troncato)', analysisFailed: 'Analisi IA non riuscita: {reason}', junkFolder: 'Posta indesiderata {account}', junkVerdict: 'Segnato come spam da MailFlow', fromJunk: 'Dalla posta indesiderata', junkCodeWarning: 'Dalla posta indesiderata: potrebbe essere phishing. Controlla il mittente prima di usarlo.', spamCodeWarning: 'Segnato come spam: potrebbe essere phishing. Controlla il mittente prima di usarlo.' },
-  ru: { continued: '(продолжение следует)', part: 'Часть {n}', truncated: '(обрезано)', analysisFailed: 'Не удалось выполнить разбор ИИ: {reason}', junkFolder: 'Спам {account}', junkVerdict: 'MailFlow счёл это спамом', fromJunk: 'Из папки «Спам»', junkCodeWarning: 'Из папки «Спам»: возможно, фишинг. Проверьте отправителя, прежде чем использовать код.', spamCodeWarning: 'Признано спамом: возможно, фишинг. Проверьте отправителя, прежде чем использовать код.' },
-  pl: { continued: '(ciąg dalszy nastąpi)', part: 'Część {n}', truncated: '(obcięto)', analysisFailed: 'Analiza AI nie powiodła się: {reason}', junkFolder: 'Spam {account}', junkVerdict: 'MailFlow uznał to za spam', fromJunk: 'Z folderu Spam', junkCodeWarning: 'Z folderu Spam: może to być phishing. Sprawdź nadawcę przed użyciem.', spamCodeWarning: 'Uznane za spam: może to być phishing. Sprawdź nadawcę przed użyciem.' },
-  cs: { continued: '(pokračování příště)', part: 'Část {n}', truncated: '(zkráceno)', analysisFailed: 'Rozbor AI selhal: {reason}', junkFolder: 'Nevyžádaná pošta {account}', junkVerdict: 'MailFlow to označil jako spam', fromJunk: 'Z nevyžádané pošty', junkCodeWarning: 'Z nevyžádané pošty: může jít o phishing. Před použitím ověřte odesílatele.', spamCodeWarning: 'Označeno jako spam: může jít o phishing. Před použitím ověřte odesílatele.' },
-  ptBR: { continued: '(continua)', part: 'Parte {n}', truncated: '(truncado)', analysisFailed: 'Falha na análise de IA: {reason}', junkFolder: 'Lixo eletrônico de {account}', junkVerdict: 'O MailFlow marcou como spam', fromJunk: 'Do lixo eletrônico', junkCodeWarning: 'Do lixo eletrônico: pode ser phishing. Confira o remetente antes de usar.', spamCodeWarning: 'Marcado como spam: pode ser phishing. Confira o remetente antes de usar.' },
-  ko: { continued: '(계속)', part: '{n}부', truncated: '(잘림)', analysisFailed: 'AI 분석 실패: {reason}', junkFolder: '{account} 스팸함', junkVerdict: 'MailFlow가 스팸으로 판단', fromJunk: '스팸함에서', junkCodeWarning: '스팸함에서 온 메일: 피싱일 수 있습니다. 사용하기 전에 보낸 사람을 확인하세요.', spamCodeWarning: '스팸으로 판단된 메일: 피싱일 수 있습니다. 사용하기 전에 보낸 사람을 확인하세요.' },
+  en: { unlisted: '…and {n} more not listed', continued: '(continued)', part: 'Part {n}', truncated: '(truncated)', analysisFailed: 'AI analysis failed: {reason}', junkFolder: '{account} Junk', junkVerdict: 'MailFlow marked as spam', fromJunk: 'From Junk', junkCodeWarning: 'From Junk: may be phishing. Check the sender before using it.', spamCodeWarning: 'Marked as spam: may be phishing. Check the sender before using it.' },
+  zhCN: { unlisted: '…还有 {n} 封未列出', continued: '（未完待续）', part: '第 {n} 部分', truncated: '（已截断）', analysisFailed: 'AI 解读失败：{reason}', junkFolder: '{account} 垃圾箱', junkVerdict: 'MailFlow 判为垃圾', fromJunk: '来自垃圾箱', junkCodeWarning: '来自垃圾箱，可能是钓鱼，核对发件人后再用', spamCodeWarning: '被判为垃圾，可能是钓鱼，核对发件人后再用' },
+  de: { unlisted: '…und {n} weitere nicht aufgeführt', continued: '(Fortsetzung folgt)', part: 'Teil {n}', truncated: '(gekürzt)', analysisFailed: 'KI-Auswertung fehlgeschlagen: {reason}', junkFolder: '{account} Spam-Ordner', junkVerdict: 'Von MailFlow als Spam erkannt', fromJunk: 'Aus dem Spam-Ordner', junkCodeWarning: 'Aus dem Spam-Ordner: möglicherweise Phishing. Prüfen Sie den Absender, bevor Sie ihn verwenden.', spamCodeWarning: 'Als Spam erkannt: möglicherweise Phishing. Prüfen Sie den Absender, bevor Sie ihn verwenden.' },
+  fr: { unlisted: '…et {n} autres non affichés', continued: '(à suivre)', part: 'Partie {n}', truncated: '(tronqué)', analysisFailed: 'Échec de l’analyse IA : {reason}', junkFolder: 'Indésirables {account}', junkVerdict: 'Classé comme spam par MailFlow', fromJunk: 'Depuis les indésirables', junkCodeWarning: 'Depuis les indésirables : peut-être de l’hameçonnage. Vérifiez l’expéditeur avant de l’utiliser.', spamCodeWarning: 'Classé comme spam : peut-être de l’hameçonnage. Vérifiez l’expéditeur avant de l’utiliser.' },
+  es: { unlisted: '…y {n} más sin listar', continued: '(continúa)', part: 'Parte {n}', truncated: '(truncado)', analysisFailed: 'Falló el análisis de IA: {reason}', junkFolder: 'Correo no deseado de {account}', junkVerdict: 'MailFlow lo marcó como spam', fromJunk: 'Del correo no deseado', junkCodeWarning: 'Del correo no deseado: puede ser phishing. Comprueba el remitente antes de usarlo.', spamCodeWarning: 'Marcado como spam: puede ser phishing. Comprueba el remitente antes de usarlo.' },
+  it: { unlisted: '…e altri {n} non elencati', continued: '(continua)', part: 'Parte {n}', truncated: '(troncato)', analysisFailed: 'Analisi IA non riuscita: {reason}', junkFolder: 'Posta indesiderata {account}', junkVerdict: 'Segnato come spam da MailFlow', fromJunk: 'Dalla posta indesiderata', junkCodeWarning: 'Dalla posta indesiderata: potrebbe essere phishing. Controlla il mittente prima di usarlo.', spamCodeWarning: 'Segnato come spam: potrebbe essere phishing. Controlla il mittente prima di usarlo.' },
+  ru: { unlisted: '…и ещё не показано: {n}', continued: '(продолжение следует)', part: 'Часть {n}', truncated: '(обрезано)', analysisFailed: 'Не удалось выполнить разбор ИИ: {reason}', junkFolder: 'Спам {account}', junkVerdict: 'MailFlow счёл это спамом', fromJunk: 'Из папки «Спам»', junkCodeWarning: 'Из папки «Спам»: возможно, фишинг. Проверьте отправителя, прежде чем использовать код.', spamCodeWarning: 'Признано спамом: возможно, фишинг. Проверьте отправителя, прежде чем использовать код.' },
+  pl: { unlisted: '…oraz niewymienione: {n}', continued: '(ciąg dalszy nastąpi)', part: 'Część {n}', truncated: '(obcięto)', analysisFailed: 'Analiza AI nie powiodła się: {reason}', junkFolder: 'Spam {account}', junkVerdict: 'MailFlow uznał to za spam', fromJunk: 'Z folderu Spam', junkCodeWarning: 'Z folderu Spam: może to być phishing. Sprawdź nadawcę przed użyciem.', spamCodeWarning: 'Uznane za spam: może to być phishing. Sprawdź nadawcę przed użyciem.' },
+  cs: { unlisted: '…a další neuvedené: {n}', continued: '(pokračování příště)', part: 'Část {n}', truncated: '(zkráceno)', analysisFailed: 'Rozbor AI selhal: {reason}', junkFolder: 'Nevyžádaná pošta {account}', junkVerdict: 'MailFlow to označil jako spam', fromJunk: 'Z nevyžádané pošty', junkCodeWarning: 'Z nevyžádané pošty: může jít o phishing. Před použitím ověřte odesílatele.', spamCodeWarning: 'Označeno jako spam: může jít o phishing. Před použitím ověřte odesílatele.' },
+  ptBR: { unlisted: '…e mais {n} não listadas', continued: '(continua)', part: 'Parte {n}', truncated: '(truncado)', analysisFailed: 'Falha na análise de IA: {reason}', junkFolder: 'Lixo eletrônico de {account}', junkVerdict: 'O MailFlow marcou como spam', fromJunk: 'Do lixo eletrônico', junkCodeWarning: 'Do lixo eletrônico: pode ser phishing. Confira o remetente antes de usar.', spamCodeWarning: 'Marcado como spam: pode ser phishing. Confira o remetente antes de usar.' },
+  ko: { unlisted: '…그 밖에 {n}개는 표시되지 않음', continued: '(계속)', part: '{n}부', truncated: '(잘림)', analysisFailed: 'AI 분석 실패: {reason}', junkFolder: '{account} 스팸함', junkVerdict: 'MailFlow가 스팸으로 판단', fromJunk: '스팸함에서', junkCodeWarning: '스팸함에서 온 메일: 피싱일 수 있습니다. 사용하기 전에 보낸 사람을 확인하세요.', spamCodeWarning: '스팸으로 판단된 메일: 피싱일 수 있습니다. 사용하기 전에 보낸 사람을 확인하세요.' },
 };
 const localeText = language => locales[Object.hasOwn(locales, language) ? language : 'en'];
 
@@ -203,6 +203,28 @@ export function telegramParts(html, { split = true, language } = {}) {
     piece,
     i < pieces.length - 1 ? `\n<i>${escapeHtml(text.continued)}</i>` : '',
   ].join(''));
+}
+
+// The one message standing for the mail above a destination's limit: the count, then the sender and
+// subject of as many as fit in a single message. listed are the messages with a line in it, the only
+// ones that count as delivered on their own.
+function overflowMessage(title, messages, language) {
+  const rest = n => `<i>${escapeHtml(localeText(language).unlisted.replace('{n}', String(n)))}</i>`;
+  const room = TELEGRAM_TEXT_LIMIT - 2 - (visibleLength(rest(messages.length)) + 1);
+  let text = title;
+  let shown = visibleLength(title);
+  const listed = [];
+  for (const message of messages) {
+    const sender = flat(message.fromName || message.fromEmail, 60);
+    const line = escapeHtml(`• ${sender ? `${sender}: ` : ''}${flat(message.subject || '(no subject)', 150)}`);
+    const length = visibleLength(line) + 1;
+    if (shown + length > room) break;
+    text += `\n${line}`;
+    shown += length;
+    listed.push(message);
+  }
+  if (listed.length < messages.length) text += `\n${rest(messages.length - listed.length)}`;
+  return { text, listed };
 }
 
 const TOKEN_LIKE = /\d{1,20}:[A-Za-z0-9_-]{20,}/g;
@@ -545,6 +567,15 @@ async function recordPush(row, message, sent) {
       ON CONFLICT (message_id, destination_id) DO UPDATE SET delivered_at = NOW()`, [message.id, row.id]);
   } catch (err) {
     console.warn(`Telegram destination ${row.id}: recording the push of message ${message.id} failed: ${err.message}`);
+  }
+}
+
+// Once Telegram accepted the overflow message, each mail it lists is treated as pushed: recorded for
+// the auto-archive and marked read where the destination says so. One at a time, as there can be many.
+async function settleListed(userId, row, listed, sent) {
+  for (const message of listed) {
+    await recordPush(row, message, sent);
+    await markReadAfterPush(userId, row, message, sent);
   }
 }
 
@@ -964,8 +995,8 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
   };
 
   // Above a destination's message limit, mail without a code that is not among the latest is
-  // counted in one message instead; mail with a code always goes out on its own, and only to the
-  // code destination while there is one.
+  // counted and listed in one message instead; mail with a code always goes out on its own, and
+  // only to the code destination while there is one.
   const deliverDestination = async ({ target, items }) => {
     const limit = target.row.batch_limit;
     const latest = items.slice(-limit);
@@ -974,11 +1005,13 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
     sends.push(...older.map(async item => ((await contentOf(item.index)).code && !codeTarget ? deliverOne(target, item) : null)));
     sends.push((async () => {
       const contents = await Promise.all(items.map(item => contentOf(item.index)));
-      if (!older.some(item => !contents[items.indexOf(item)].code)) return null;
+      const overflow = older.filter((_, i) => !contents[i].code).map(item => alertMessages[item.index]);
+      if (!overflow.length) return null;
       const total = contents.filter(c => !c.code).length;
-      const count = await sendParts(target, `📥 ${escapeHtml(webhookText(language, { account: flat(accountName || 'MailFlow', 200), count: total }).title)}`,
-        { parseMode: 'HTML', language, check: stillCurrent(userId, target.row) });
+      const { text, listed } = overflowMessage(`📥 ${escapeHtml(webhookText(language, { account: flat(accountName || 'MailFlow', 200), count: total }).title)}`, overflow, language);
+      const count = await sendParts(target, text, { parseMode: 'HTML', split: false, language, check: stillCurrent(userId, target.row) });
       if (count.error) console.warn(`Telegram message count to destination ${target.row.id} failed for user ${userId}: ${count.error}`);
+      if (count.sent.length) await settleListed(userId, target.row, listed, count.sent);
       return { destinationId: target.row.id, count: total, sent: count.sent, ...(count.error ? { error: count.error } : {}) };
     })());
     return (await Promise.all(sends)).filter(Boolean);
@@ -1074,7 +1107,8 @@ export async function notifyTelegramJunk({ userId, accountName, source, messages
       return role === 'code' && refusedForGood({ sent, cancelled, status }) ? { ...result, refused: true } : result;
     };
 
-    // As for new mail: above the destination's message limit, older mail without a code is counted.
+    // As for new mail: above the destination's message limit, older mail without a code is counted
+    // and listed.
     const limit = junkTarget.row.batch_limit;
     const results = await Promise.all(fresh.map(async (message, index) => {
       const content = await contents[index];
@@ -1102,10 +1136,12 @@ export async function notifyTelegramJunk({ userId, accountName, source, messages
     const deliveries = results.flat();
     const counted = (await Promise.all(contents)).map((c, index) => (!c.code && index < fresh.length - limit ? index : -1)).filter(i => i >= 0);
     if (counted.length) {
-      const count = await sendParts(junkTarget, `🗑 ${escapeHtml(webhookText(language, { account: flat(label, 200), count: counted.length }).title)}`,
-        { parseMode: 'HTML', language, check: stillCurrent(userId, junkTarget.row, 'junk') });
+      const { text: list, listed } = overflowMessage(`🗑 ${escapeHtml(webhookText(language, { account: flat(label, 200), count: counted.length }).title)}`,
+        counted.map(index => fresh[index]), language);
+      const count = await sendParts(junkTarget, list, { parseMode: 'HTML', split: false, language, check: stillCurrent(userId, junkTarget.row, 'junk') });
       if (count.error) console.warn(`Telegram junk count to destination ${junkTarget.row.id} failed for user ${userId}: ${count.error}`);
       for (const index of counted) freshClaims[index](count.sent.length > 0);
+      if (count.sent.length) await settleListed(userId, junkTarget.row, listed, count.sent);
       deliveries.push({ destinationId: junkTarget.row.id, count: counted.length, sent: count.sent, ...(count.error ? { error: count.error } : {}) });
     }
     return { deliveries };

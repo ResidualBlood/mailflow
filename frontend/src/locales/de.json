@@ -2698,7 +2698,7 @@
     "limitsHelp": "Eine Auszugslänge von 0 lässt den Auszug weg. Bringt eine Synchronisierung mehr E-Mails als das Nachrichtenlimit, wird eine Anzahl gesendet und danach die neuesten Nachrichten.",
     "splitLong": "Lange Nachrichten in Teile aufteilen",
     "markReadAfterPush": "Nach dem Senden als gelesen markieren",
-    "markReadAfterPushHelp": "Sobald Telegram die Benachrichtigung zu einer Nachricht annimmt, wird die Mail hier und auf dem Mailserver als gelesen markiert. Nur gezählte Mails bleiben ungelesen.",
+    "markReadAfterPushHelp": "Sobald Telegram die Benachrichtigung zu einer Nachricht oder eine Sammelnachricht, die sie auflistet, annimmt, wird die Mail hier und auf dem Mailserver als gelesen markiert. Nur gezählte Mails bleiben ungelesen.",
     "archiveAfterDays": "Archivieren nach (Tagen)",
     "archiveAfterDaysHelp": "Gelesene Mails, die dieses Ziel gemeldet hat, verlassen so viele Tage nach ihrer Benachrichtigung den Posteingang. Leer lassen, um sie zu behalten. Markierte Mails bleiben, ebenso Mails, die auch an ein Ziel ohne Angabe gingen.",
     "threadId": "Themen-ID (optional)",

@@ -2698,7 +2698,7 @@
     "limitsHelp": "An excerpt length of 0 leaves the excerpt out. When one sync brings more mail than the message limit, a count is sent followed by the latest messages.",
     "splitLong": "Split long messages into parts",
     "markReadAfterPush": "Mark as read after pushing",
-    "markReadAfterPushHelp": "Once Telegram accepts a message's notification, the mail is marked read here and on the mail server. Mail counted in a summary message stays unread.",
+    "markReadAfterPushHelp": "Once Telegram accepts a message's notification, or a summary message that lists it, the mail is marked read here and on the mail server. Mail a summary only counts stays unread.",
     "archiveAfterDays": "Archive after (days)",
     "archiveAfterDaysHelp": "Read mail this destination announced leaves the inbox this many days after its notification. Leave empty to keep it. Starred mail stays, and mail that also went to a destination without a number stays too.",
     "threadId": "Topic ID (optional)",

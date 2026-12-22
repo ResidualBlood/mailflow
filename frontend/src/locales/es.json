@@ -2698,7 +2698,7 @@
     "limitsHelp": "Una longitud de extracto de 0 omite el extracto. Cuando una sincronización trae más correo que el límite de mensajes, se envía un recuento seguido de los mensajes más recientes.",
     "splitLong": "Dividir los mensajes largos en partes",
     "markReadAfterPush": "Marcar como leído tras enviarlo",
-    "markReadAfterPushHelp": "En cuanto Telegram acepta la notificación de un mensaje, el correo se marca como leído aquí y en el servidor de correo. El correo que solo se cuenta sigue sin leer.",
+    "markReadAfterPushHelp": "En cuanto Telegram acepta la notificación de un mensaje, o un resumen que lo incluye en su lista, el correo se marca como leído aquí y en el servidor de correo. El correo que solo se cuenta sigue sin leer.",
     "archiveAfterDays": "Archivar después de (días)",
     "archiveAfterDaysHelp": "El correo leído que anunció este destino sale de la bandeja de entrada tantos días después de su notificación. Déjalo vacío para conservarlo. El correo destacado se queda, y también el que fue además a un destino sin número.",
     "threadId": "ID del tema (opcional)",

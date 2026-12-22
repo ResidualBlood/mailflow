@@ -2698,7 +2698,7 @@
     "limitsHelp": "Um tamanho de trecho 0 omite o trecho. Quando uma sincronização traz mais e-mails que o limite de mensagens, é enviada uma contagem seguida das mensagens mais recentes.",
     "splitLong": "Dividir mensagens longas em partes",
     "markReadAfterPush": "Marcar como lido após o envio",
-    "markReadAfterPushHelp": "Assim que o Telegram aceita a notificação de uma mensagem, o e-mail é marcado como lido aqui e no servidor de e-mail. E-mails apenas contados continuam não lidos.",
+    "markReadAfterPushHelp": "Assim que o Telegram aceita a notificação de uma mensagem, ou um resumo que a lista, o e-mail é marcado como lido aqui e no servidor de e-mail. E-mails apenas contados continuam não lidos.",
     "archiveAfterDays": "Arquivar após (dias)",
     "archiveAfterDaysHelp": "E-mails lidos que este destino anunciou saem da caixa de entrada esse número de dias após a notificação. Deixe vazio para mantê-los. E-mails com estrela ficam, assim como os que também foram para um destino sem número.",
     "threadId": "ID do tópico (opcional)",

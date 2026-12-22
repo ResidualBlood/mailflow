@@ -16,7 +16,7 @@ import { telegramHtmlToPlain } from './telegramMarkdown.js';
 import { snippetFromBody } from './messageParser.js';
 import {
   clearTelegramAnnouncements, clearTelegramQueues, clip, cleanAiText, createDestination, deleteDestination, escapeHtml, extractVerificationCode, getTelegram, mayCarryCode, notifyTelegram, notifyTelegramJunk,
-  PART_GAP_MS, redactTokens, sendTelegram, sendTelegramAlert, splitTelegramHtml, telegramMessage, telegramParts, TELEGRAM_TEXT_LIMIT, updateDestination, visibleLength,
+  PART_GAP_MS, redactTokens, sendTelegram, sendTelegramAlert, splitTelegramHtml, telegramMessage, telegramParts, TELEGRAM_TEXT_BYTES, TELEGRAM_TEXT_LIMIT, updateDestination, visibleLength,
 } from './telegram.js';
 
 const completeText = vi.fn();
@@ -2161,5 +2161,107 @@ describe('the Bot API byte limit', () => {
     }
     for (const part of telegramParts(html, { language: 'zhCN' })) expect(bytes(part)).toBeLessThanOrEqual(BYTES);
     for (const part of telegramParts(html, { split: false })) expect(bytes(part)).toBeLessThanOrEqual(BYTES);
+  });
+});
+
+describe('links in the message header', () => {
+  const PAGE = 'https://example.com/acme/app/issues/12';
+  const action = { id: 'act-gist', label: 'Gist', prompt: 'Sum up.' };
+  const issue = {
+    ...mail, id: 'm7', messageId: '<acme/app/issues/12@example.com>', fromName: 'Git', fromEmail: 'git@example.com',
+    subject: '[acme/app] Keep <tags> & "quotes" (#12)', snippet: 'Please send the Q3 numbers by Friday.',
+  };
+  const stored = { id: 'm7', message_id: issue.messageId, body_html: `<p>Please send the Q3 numbers.</p><a href="${PAGE}?email_token=SECRET">view it</a>` };
+  const ORIGINAL = `🔗 <a href="https://mail.example.org/?m=${encodeURIComponent(issue.messageId)}">Open original mail</a>`;
+  const TITLE = `✉️ <a href="${PAGE}"><b>[acme/app] Keep &lt;tags&gt; &amp; "quotes" (#12)</b></a>`;
+  beforeEach(() => {
+    prefs.ai_actions = [action];
+    bodies = [stored];
+    vi.stubEnv('APP_URL', 'https://mail.example.org/');
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('links the subject to its page and the mail to MailFlow, and keeps both once AI rewrote the message', async () => {
+    completeText.mockResolvedValue('Done.');
+    await send([issue], [[{ aiActionId: 'act-gist' }]]);
+    const [main] = messagesSent();
+    const [edit] = edits();
+    for (const { text } of [main, edit]) {
+      expect(text).toContain(`${TITLE}\n${ORIGINAL}`);
+      // The excerpt shows the body's own links as before; the header holds only the bare page.
+      expect(text.split('<blockquote>')[0]).not.toContain('SECRET');
+      expect(telegramHtmlProblem(text)).toBeNull();
+    }
+    expect(edit.text).not.toContain('<blockquote>');
+  });
+
+  it('keeps both under a one-line summary', async () => {
+    await send([issue]);
+    expect(edits()[0].text).toContain(`${TITLE}\n${ORIGINAL}`);
+    expect(edits()[0].text).toContain('🤖');
+  });
+
+  it('adds only the original-mail line to other mail, and nothing without a usable APP_URL', async () => {
+    bodies = [];
+    await send([note], [[{ ai: 'off' }]]);
+    vi.stubEnv('APP_URL', '');
+    await send([note], [[{ ai: 'off' }]]);
+    vi.stubEnv('APP_URL', 'ftp://mail.example.org');
+    await send([note], [[{ ai: 'off' }]]);
+    const [linked, unset, unusable] = messagesSent().map(b => b.text);
+    expect(unset).toBe(unusable);
+    expect(unset).not.toContain('🔗');
+    expect(linked.split('\n').filter(line => !line.startsWith('🔗')).join('\n')).toBe(unset);
+    expect(linked).toContain('?m=m1">');
+  });
+
+  it('refers to a mail by Message-ID, safely encoded, and by row id without one', async () => {
+    bodies = [];
+    const odd = '<a b"&#%+=?@example.com>';
+    await send([{ ...note, messageId: odd }], [[{ ai: 'off' }]]);
+    await send([{ ...note, messageId: null }], [[{ ai: 'off' }]]);
+    await send([{ ...note, messageId: `<${'x'.repeat(600)}@example.com>` }], [[{ ai: 'off' }]]);
+    const refs = messagesSent().map(b => new URL(/🔗 <a href="([^"]+)"/.exec(b.text)[1]).searchParams.get('m'));
+    expect(refs).toEqual([odd, 'm1', 'm1']);
+    expect(telegramHtmlProblem(messagesSent()[0].text)).toBeNull();
+  });
+
+  it('links mail with a code, and mail from Junk', async () => {
+    bodies = [];
+    await send([{ ...mail, messageId: '<code@example.com>' }]);
+    dests = [destination(), destination({ id: VIP_ID, is_default: false, receives_junk: true, chat_id: '-100555' })];
+    await notifyTelegramJunk({ userId: 'u1', accountName: 'Gmail', source: 'folder', messages: [{ ...note, id: 'j9', messageId: '<junk@example.com>', accountId: 'acct-1', folder: 'Junk', uid: 3 }] });
+    const [code, junk] = messagesSent().map(b => b.text);
+    expect(code).toContain('🔑 <code>482913</code>\n🔗 <a href="https://mail.example.org/?m=%3Ccode%40example.com%3E">Open original mail</a>');
+    expect(junk).toContain('?m=%3Cjunk%40example.com%3E">Open original mail</a>');
+  });
+
+  it('links each listed subject of the overflow message to its mail', async () => {
+    dests = [destination({ batch_limit: 1 })];
+    bodies = [];
+    counting();
+    await send([1, 2, 3].map(i => ({ ...note, id: `p${i}`, messageId: `<p${i}@example.com>`, subject: `Plain <${i}>` })), [1, 2, 3].map(() => [{ ai: 'off' }]));
+    const list = messagesSent().map(b => b.text).find(t => t.includes('new messages'));
+    expect(list.split('\n').slice(1)).toEqual([1, 2].map(i => `• Alice: <a href="https://mail.example.org/?m=%3Cp${i}%40example.com%3E">Plain &lt;${i}&gt;</a>`));
+    expect(telegramHtmlProblem(list)).toBeNull();
+  });
+
+  it('lists as many mails when their links would not all fit in the byte limit', async () => {
+    dests = [destination({ batch_limit: 1 })];
+    bodies = [];
+    counting();
+    const many = Array.from({ length: 200 }, (_, i) => ({ ...note, id: `p${i}`, messageId: `<${'é'.repeat(400)}${i}@example.com>`, fromName: 'A', subject: `S${i}` }));
+    const list = async () => {
+      fetchMock.mockClear();
+      await send(many, many.map(() => [{ ai: 'off' }]));
+      return messagesSent().map(b => b.text).find(t => t.includes('new messages'));
+    };
+    const linked = await list();
+    vi.stubEnv('APP_URL', '');
+    const bare = await list();
+    expect(linked.split('\n')).toHaveLength(bare.split('\n').length);
+    expect(linked.replace(/<\/?a[^>]*>/g, '')).toBe(bare);
+    expect(linked.match(/<a /g).length).toBeGreaterThan(5);
+    expect(Buffer.byteLength(linked)).toBeLessThanOrEqual(TELEGRAM_TEXT_BYTES - 16);
   });
 });

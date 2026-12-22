@@ -83,28 +83,33 @@ export function extractVerificationCode(text) {
 
 // Only decides what AI may not see, so it errs towards yes: a miss hands a code to a provider, a
 // false alarm costs a summary. Topic and the code shown stay with extractVerificationCode.
-// No word boundaries: text taken from HTML can run a keyword into its neighbour.
-const MAYBE_KEYWORDS = new RegExp(CODE_KEYWORDS.source.replaceAll('\\b', ''), 'gi');
+// A digit or a CJK character may touch a keyword, as in text taken from HTML; a Latin letter may not.
+const MAYBE_KEYWORDS = new RegExp(CODE_KEYWORDS.source.replace(/\\b(\w+)\\b/g, '(?<![A-Za-z])$1s?(?![A-Za-z])'), 'gi');
 const MAYBE_CODE = /\p{Nd}(?:[ \p{Pd}\u2212]*\p{Nd}){3,}|(?=[A-Z]{0,3}\p{Nd})[A-Z\p{Nd}]{4}/gu;
 const MAYBE_CODE_REACH = 200;
 
 // As the AI may read it: a line summary closes up white space before it cuts, and a model reads
 // full-width letters and sees past invisible characters. Not NFKC, which takes quadratic time over
 // a run of combining marks.
-const asRead = (value, max) => String(value || '')
-  .replace(/[\p{Cf}\p{M}]+/gu, '')
+const asRead = (value, max, gap) => String(value || '')
+  .replace(/\p{M}+/gu, '')
+  .replace(/\p{Cf}+/gu, gap)
   .replace(/\s+/g, ' ')
   .slice(0, max)
   .replace(/[\uff01-\uff5e]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
 
-export function mayCarryCode(subject, body) {
-  const text = `${asRead(subject, 200)}\n${asRead(body, AI_ACTION_CONTENT_MAX)}`;
+function keywordNearCode(text) {
   const keywords = [...text.matchAll(MAYBE_KEYWORDS)];
   let next = 0;
   return [...text.matchAll(MAYBE_CODE)].some(({ 0: code, index }) => {
     while (next < keywords.length && keywords[next].index + keywords[next][0].length < index - MAYBE_CODE_REACH) next++;
     return next < keywords.length && keywords[next].index <= index + code.length + MAYBE_CODE_REACH;
   });
+}
+
+// An invisible character may sit inside a keyword or stand where a space would, so both are read.
+export function mayCarryCode(subject, body) {
+  return ['', ' '].some(gap => keywordNearCode(`${asRead(subject, 200, gap)}\n${asRead(body, AI_ACTION_CONTENT_MAX, gap)}`));
 }
 
 const flat = (value, max) => clip(String(value ?? '').replace(/\s+/g, ' ').trim(), max);

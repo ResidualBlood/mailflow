@@ -996,6 +996,9 @@ describe('no AI for mail that may carry a code split in groups', () => {
     ['combining joiners as padding', `Your verification code${' \u034f\u200c'.repeat(300)}482 913`],
     ['digits of another script', 'OTP: \u0664\u0668\u0662 \u0669\u0661\u0663'],
     ['a full-width keyword', '\uff2f\uff34\uff30 482 913'],
+    ['a soft hyphen inside the keyword', 'Your co\u00adde is 482 913'],
+    ['a zero-width space as the only gap before the keyword', 'Your\u200bcode\u200b482913x'],
+    ['a plural keyword', 'Your recovery codes: 4829 1375'],
   ])('keeps from AI a code hidden by %s', async (_, body) => {
     bodies = [{ id: 'm1', body_text: body }];
     for (const routes of [[[{}]], withAction]) await sentFor('Hello,', routes);
@@ -1021,6 +1024,7 @@ describe('no AI for mail that may carry a code split in groups', () => {
     'Call us on 400 820 8820 before Friday.',
     'The code review is on Friday, room 12.',
     `Use the code of conduct. ${'word '.repeat(60)}Call 400 820 8820.`,
+    'The footprint and Unicode notes: room 4829.',
   ])('still summarizes %j', async snippet => {
     await sentFor(snippet, withAction);
     expect(completeText).toHaveBeenCalledTimes(1);

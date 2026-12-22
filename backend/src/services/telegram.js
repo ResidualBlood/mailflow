@@ -83,16 +83,21 @@ export function extractVerificationCode(text) {
 
 // Only decides what AI may not see, so it errs towards yes: a miss hands a code to a provider, a
 // false alarm costs a summary. Topic and the code shown stay with extractVerificationCode.
-const SPLIT_DIGITS = /\d(?:[\s\u200b\p{Pd}\u2212]*\d){3,}/gu;
-const SPLIT_CODE_REACH = 200;
+const MAYBE_CODE = /\d(?:[ \p{Pd}\u2212]*\d){3,}|(?=[A-Z]{0,3}\d)[A-Z0-9]{4}/gu;
+const MAYBE_CODE_REACH = 200;
+
+// As the AI may read it: a line summary closes up white space before it cuts, and a model reads
+// full-width digits and sees past invisible characters.
+const asRead = (value, max) => String(value || '').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').slice(0, max).normalize('NFKC');
 
 export function mayCarryCode(subject, body) {
-  const text = `${String(subject || '').slice(0, 200)}\n${String(body).slice(0, AI_ACTION_CONTENT_MAX)}`;
-  // extractVerificationCode stops after 20 000 characters; an AI action reads further.
-  if (extractVerificationCode(text.slice(-20_000))) return true;
-  return [...text.matchAll(CODE_KEYWORDS)].some(({ 0: keyword, index }) =>
-    text.slice(Math.max(0, index - SPLIT_CODE_REACH), index + keyword.length + SPLIT_CODE_REACH)
-      .match(SPLIT_DIGITS)?.some(digits => /\D/.test(digits)));
+  const text = `${asRead(subject, 200)}\n${asRead(body, AI_ACTION_CONTENT_MAX)}`;
+  const keywords = [...text.matchAll(CODE_KEYWORDS)];
+  let next = 0;
+  return [...text.matchAll(MAYBE_CODE)].some(({ 0: code, index }) => {
+    while (next < keywords.length && keywords[next].index + keywords[next][0].length < index - MAYBE_CODE_REACH) next++;
+    return next < keywords.length && keywords[next].index <= index + code.length + MAYBE_CODE_REACH;
+  });
 }
 
 const flat = (value, max) => clip(String(value ?? '').replace(/\s+/g, ' ').trim(), max);

@@ -15,7 +15,7 @@ import { aiLanguageInstruction } from './aiLanguage.js';
 import { telegramHtmlToPlain } from './telegramMarkdown.js';
 import { snippetFromBody } from './messageParser.js';
 import {
-  clearTelegramAnnouncements, clearTelegramQueues, clip, cleanAiText, createDestination, deleteDestination, escapeHtml, extractVerificationCode, getTelegram, notifyTelegram, notifyTelegramJunk,
+  clearTelegramAnnouncements, clearTelegramQueues, clip, cleanAiText, createDestination, deleteDestination, escapeHtml, extractVerificationCode, getTelegram, mayCarryCode, notifyTelegram, notifyTelegramJunk,
   PART_GAP_MS, redactTokens, sendTelegram, sendTelegramAlert, splitTelegramHtml, telegramMessage, telegramParts, TELEGRAM_TEXT_LIMIT, updateDestination, visibleLength,
 } from './telegram.js';
 
@@ -979,6 +979,29 @@ describe('no AI for mail that may carry a code split in groups', () => {
       await sentFor('Hello,', withAction);
     }
     expect(completeText).not.toHaveBeenCalled();
+  });
+
+  // What a line summary reads once white space is closed up, and what a model makes of full-width
+  // digits, invisible characters and a number the code search passes over.
+  it.each([
+    ['a split padded past the reach', `Your verification code: 482${' '.repeat(300)}913`],
+    ['padding between keyword and code', `Your verification code${'\u00a0\n'.repeat(300)}482 913`],
+    ['padding past what an AI action reads', `${' '.repeat(30_000)}Your verification code is 482 913`],
+    ['full-width digits', '您的验证码：４８２　９１３'],
+    ['zero-width spaces', 'Your verification code is 4\u200b8\u200b2\u200b9\u200b1\u200b3'],
+    ['soft hyphens', 'Your verification code is 48\u00ad29\u00ad13'],
+    ['a number after # far down', `${'word '.repeat(4_400)}Your verification code: #482913`],
+  ])('keeps from AI a code hidden by %s', async (_, body) => {
+    bodies = [{ id: 'm1', body_text: body }];
+    for (const routes of [[[{}]], withAction]) await sentFor('Hello,', routes);
+    expect(completeText).not.toHaveBeenCalled();
+  });
+
+  it('takes time in proportion to the text', () => {
+    const body = `${'OTP '.repeat(20_000)}${'x'.repeat(64)}!${'1234!'.repeat(20_000)}`;
+    const started = performance.now();
+    for (let i = 0; i < 20; i++) mayCarryCode('s', body);
+    expect(performance.now() - started).toBeLessThan(2000);
   });
 
   it('counts a keyword in the subject for a number that opens the body', async () => {

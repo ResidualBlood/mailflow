@@ -44,7 +44,11 @@ describe('pageLink', () => {
   it('links a release by the tag in the subject, past the pages its notes mention', () => {
     const base = 'https://github.example/acme/app';
     const html = a(`${base}/pull/1`, `${base}/pull/2`, `${base}/releases/tag/v1.2.0`, footer);
-    expect(github('[acme/app] Release v1.2.0 - fixes #1', { html })).toBe(`${base}/releases/tag/v1.2.0`);
+    expect(github('[acme/app] Release v1.2.0', { html })).toBe(`${base}/releases/tag/v1.2.0`);
+    expect(github('[acme/app] Release v1.2.0 - fixes #7', { html })).toBe(`${base}/releases/tag/v1.2.0`);
+    // Its notes hold the page of that very number: which one is meant cannot be told.
+    expect(github('[acme/app] Release v1.2.0 - fixes #1', { html })).toBeNull();
+    expect(github('[acme/app] Sync v1.2.0 #12', { html: a(`${base}/releases/tag/v1.2.0`, `${ISSUE}#issuecomment-77`) })).toBeNull();
   });
 
   it('links a Gitea pull request comment on a subdomain of the sender, not its CI run or attachment', () => {
@@ -88,6 +92,12 @@ describe('pageLink', () => {
 
   it('takes the comment over an anchor that points at none', () => {
     expect(github('[acme/app] Sync (Issue #12)', { html: a(`${ISSUE}#issue-12`, `${ISSUE}#issuecomment-77`) })).toBe(`${ISSUE}#issuecomment-77`);
+  });
+
+  it('prefers a comment to an event, keeps a lone event, and drops an oversized anchor', () => {
+    expect(github('[acme/app] Sync (Issue #12)', { html: a(`${ISSUE}#event-3`, `${ISSUE}#issuecomment-77`) })).toBe(`${ISSUE}#issuecomment-77`);
+    expect(github('[acme/app] Sync (Issue #12)', { html: a(`${ISSUE}#event-3`, ISSUE) })).toBe(`${ISSUE}#event-3`);
+    expect(github('[acme/app] Sync (Issue #12)', { html: a(`${ISSUE}#issuecomment-${'1'.repeat(33_000)}`) })).toBe(ISSUE);
   });
 
   it('keeps no user name, query string or unknown anchor', () => {

@@ -12,7 +12,7 @@ const PAGES = [
   ['commit', /^\/[\w.-]+\/[\w.-]+\/commit\/[0-9a-f]{7,64}$/],
 ];
 // Only the anchors trackers point at a comment or event with; anything else could carry a token.
-const ANCHOR = /^#(?:(?:issuecomment|pullrequestreview|discussioncomment|commitcomment|event|note|change)-|discussion_r|r)\d+$/;
+const ANCHOR = /^#(?:(?:issuecomment|pullrequestreview|discussioncomment|commitcomment|event|note|change)-|discussion_r|r)\d{1,20}$/;
 const MAX_URL = 600; // a longer one could push the message over Telegram's limits
 const PLAIN_URL = /https:\/\/[^\s<>"'()[\]（）「」【】《》，。；：！？、]+/gi;
 const SCAN_LIMIT = 200_000;
@@ -45,7 +45,9 @@ function page(raw, trusted) {
 // The one page among these, at the one comment they point at; null when they are different pages.
 function only(pages) {
   if (new Set(pages.map(p => p.url)).size !== 1) return null;
-  const comments = new Set(pages.filter(p => p.anchor).map(p => p.url + p.anchor));
+  const anchored = pages.filter(p => p.anchor);
+  const said = anchored.filter(p => !p.anchor.startsWith('#event-'));
+  const comments = new Set((said.length ? said : anchored).map(p => p.url + p.anchor));
   return comments.size === 1 ? [...comments][0] : pages[0].url;
 }
 
@@ -71,10 +73,9 @@ export function pageLink({ subject, fromEmail, html, text }) {
     return !suffix?.[1] && runsOnly ? only(pages) : null;
   }
   const words = title.split(/[\s()[\]:]+/);
-  const release = only(pages.filter(p => p.kind === 'release' && words.includes(p.id)));
-  if (release) return release;
-  // A number mentioned elsewhere still rules out the pages of other numbers.
+  // A release by its tag and a number mentioned elsewhere: both found is one too many.
   const mentioned = [...title.matchAll(/#(\d+)/g)].pop()?.[1];
-  if (mentioned && named(mentioned).length) return only(named(mentioned));
+  const found = [...pages.filter(p => p.kind === 'release' && words.includes(p.id)), ...named(mentioned)];
+  if (found.length) return only(found);
   return !mentioned || runsOnly ? only(pages) : null;
 }

@@ -204,9 +204,9 @@ describe('new mail delivery', () => {
     await send(many);
     const texts = messagesSent().map(b => b.text);
     expect(texts).toHaveLength(6);
-    expect(texts).toContain('📥 Work &lt;me@work.example&gt; · 7 new messages');
-    for (const i of [2, 3, 4, 5, 6]) expect(texts.some(t => t.includes(`Mail ${i}`))).toBe(true);
-    expect(texts.some(t => t.includes('Mail 1<'))).toBe(false);
+    expect(texts).toContain('📥 Work &lt;me@work.example&gt; · 7 new messages\n• Alice: Mail 0\n• Alice: Mail 1');
+    for (const i of [2, 3, 4, 5, 6]) expect(texts.some(t => t.includes(`Mail ${i}</b>`))).toBe(true);
+    expect(texts.some(t => t.includes('Mail 1</b>'))).toBe(false);
   });
 });
 
@@ -523,7 +523,7 @@ describe('second review', () => {
     const ai = pending();
     completeText.mockReturnValue(ai.promise);
     const result = send([plain(1), plain(2)], [[], [{ aiActionId: 'act-research' }]]);
-    await vi.waitFor(() => expect(messagesSent().map(b => b.text)).toContain('📥 Work &lt;me@work.example&gt; · 2 new messages'));
+    await vi.waitFor(() => expect(messagesSent().map(b => b.text)).toContain('📥 Work &lt;me@work.example&gt; · 2 new messages\n• Alice: Plain 1'));
     ai.release('Done.');
     await result;
   });
@@ -1024,8 +1024,9 @@ describe('verification code destination', () => {
     const texts = messagesSent().map(b => b.text);
     expect(texts.filter(t => t.includes('<code>111111</code>'))).toHaveLength(1);
     expect(texts.filter(t => t.includes('<code>222222</code>'))).toHaveLength(1);
-    expect(texts).toContain('📥 Work &lt;me@work.example&gt; · 3 new messages');
-    expect(texts.filter(t => t.includes('Plain'))).toEqual([expect.stringContaining('Plain 3')]);
+    const count = texts.find(t => t.startsWith('📥 Work &lt;me@work.example&gt; · 3 new messages'));
+    expect(count.split('\n').slice(1).map(line => line.split(': ').at(-1))).toEqual(['Plain 1', 'Plain 2']);
+    expect(texts.filter(t => t.includes('Plain') && t !== count)).toEqual([expect.stringContaining('Plain 3')]);
     expect(texts).toHaveLength(4);
   });
   it('scans every new message for codes, not only the latest', async () => {
@@ -1478,11 +1479,11 @@ describe('mark read after push', () => {
     expect(edits()).toHaveLength(1);
     expect(marked()).toEqual(['p1']);
   });
-  it('marks none of the mail counted in one message', async () => {
+  it('marks the mail listed in the count message once, along with the mail sent on its own', async () => {
     dests = [destination({ mark_read_after_push: true, batch_limit: 1 })];
     await send([plain(1), plain(2), plain(3)]);
-    expect(messagesSent().map(b => b.text)).toContain('📥 Work &lt;me@work.example&gt; · 3 new messages');
-    expect(marked()).toEqual(['p3']);
+    expect(messagesSent().map(b => b.text)).toContain('📥 Work &lt;me@work.example&gt; · 3 new messages\n• Alice: Plain 1\n• Alice: Plain 2');
+    await vi.waitFor(() => expect(marked().sort()).toEqual(['p1', 'p2', 'p3']));
   });
   it('leaves the mail unread when the destination was set not to mark it while the notification waited', async () => {
     dests = [destination({ mark_read_after_push: true })];
@@ -1563,11 +1564,109 @@ describe('mark read after push', () => {
     await notifyTelegramJunk({ userId: 'u1', accountName: 'Gmail', source: 'verdict', messages: [{ ...spam, folder: 'INBOX' }] });
     expect(marked()).toEqual([]);
   });
-  it('marks none of the junk mail counted in one message', async () => {
+  it('marks the junk mail listed in the count message too', async () => {
     dests = [destination(), junk({ mark_read_after_push: true, batch_limit: 1 })];
     const many = [1, 2, 3].map(i => ({ ...spam, id: `j${i}`, uid: 50 + i, messageId: `<offer-${i}@spam.example>` }));
     await notifyTelegramJunk({ userId: 'u1', accountName: 'Gmail', source: 'folder', messages: many });
-    expect(marked()).toEqual(['j3']);
+    expect(messagesSent().map(b => b.text)).toContain('🗑 Gmail Junk · 2 new messages\n• Deals: You won\n• Deals: You won');
+    expect(marked().sort()).toEqual(['j1', 'j2', 'j3']);
+  });
+});
+
+describe('mail above the message limit', () => {
+  const CODES = '00000000-0000-4000-8000-0000000000c1';
+  const JUNK = '00000000-0000-4000-8000-0000000000d1';
+  const limited = (fields = {}) => destination({ batch_limit: 1, mark_read_after_push: true, ...fields });
+  const junk = (fields = {}) => destination({ id: JUNK, name: 'Junk', is_default: false, receives_junk: true, chat_id: '-100555', batch_limit: 1, mark_read_after_push: true, ...fields });
+  const plain = (i, fields = {}) => ({ ...mail, id: `p${i}`, subject: `Plain ${i}`, snippet: 'Lunch on Friday?', ...fields });
+  const spam = (i, fields = {}) => ({ id: `j${i}`, accountId: 'acct-1', folder: 'Junk', uid: 50 + i, messageId: `<offer-${i}@spam.example>`, fromName: 'Deals', fromEmail: 'deals@spam.example', subject: `Offer ${i}`, snippet: 'Claim your prize now.', ...fields });
+  const marked = () => engine.markReadAfterPush.mock.calls.map(([id]) => id).sort();
+  const pushed = () => query.mock.calls.filter(([sql]) => sql.includes('INSERT INTO telegram_pushes')).map(([, params]) => params[0]).sort();
+  const summaries = () => messagesSent().map(b => b.text).filter(t => /^(📥|🗑)[^\n]*new messages/.test(t));
+  const run = {
+    'new mail': (messages) => send(messages),
+    junk: (messages) => notifyTelegramJunk({ userId: 'u1', accountName: 'Gmail', source: 'folder', messages }),
+  };
+  const make = { 'new mail': plain, junk: spam };
+  const destinationsFor = { 'new mail': fields => [limited(fields)], junk: fields => [destination(), junk(fields)] };
+
+  beforeEach(() => {
+    getUserAiAccess.mockResolvedValue({ status: { enabled: false }, allowed: false });
+    engine.markReadAfterPush = vi.fn().mockResolvedValue();
+    counting();
+  });
+
+  for (const path of ['new mail', 'junk']) {
+    describe(path, () => {
+      const batch = (n, fields) => Array.from({ length: n }, (_, i) => make[path](i + 1, fields?.(i + 1)));
+
+      it('escapes sender and subject and keeps each on one line', async () => {
+        dests = destinationsFor[path]();
+        await run[path]([
+          make[path](1, { fromName: 'A <b>&', subject: 'first\r\nsecond </i>' }),
+          make[path](2, { fromName: '', fromEmail: 'x@y.example', subject: '' }),
+          make[path](3),
+        ]);
+        expect(summaries()[0].split('\n').slice(1)).toEqual([
+          '• A &lt;b&gt;&amp;: first second &lt;/i&gt;', '• x@y.example: (no subject)',
+        ]);
+      });
+
+      it('marks and records nothing from the list when Telegram refuses it', async () => {
+        dests = destinationsFor[path]();
+        fetchMock.mockImplementation(async (url, init) => (/new messages/.test(JSON.parse(init.body).text) ? fail(400) : ok()));
+        await run[path](batch(3));
+        expect(summaries()).toHaveLength(1);
+        expect(marked()).toEqual([path === 'junk' ? 'j3' : 'p3']);
+        expect(pushed()).toEqual([path === 'junk' ? 'j3' : 'p3']);
+      });
+
+      it('says how many did not fit, and leaves those unread and unrecorded', async () => {
+        dests = destinationsFor[path]();
+        const long = '长'.repeat(400);
+        await run[path](batch(60, i => ({ subject: `${i} ${long}`, fromName: `😀${long}` })));
+        const [summary] = summaries();
+        expect(summaries()).toHaveLength(1);
+        expect(visibleLength(summary)).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
+        const lines = summary.split('\n');
+        const listed = lines.filter(l => l.startsWith('• ')).length;
+        expect(listed).toBeGreaterThan(5);
+        expect(listed).toBeLessThan(59);
+        expect(lines.at(-1)).toBe(`<i>…and ${59 - listed} more not listed</i>`);
+        const prefix = path === 'junk' ? 'j' : 'p';
+        const expected = [...Array.from({ length: listed }, (_, i) => `${prefix}${i + 1}`), `${prefix}60`].sort();
+        expect(marked()).toEqual(expected);
+        expect(pushed()).toEqual(expected);
+      });
+
+      it('records the list but marks nothing when the destination does not mark mail read', async () => {
+        dests = destinationsFor[path]({ mark_read_after_push: false });
+        await run[path](batch(3));
+        expect(marked()).toEqual([]);
+        expect(pushed()).toHaveLength(3);
+      });
+
+      it('goes on to the next listed message when marking one fails', async () => {
+        dests = destinationsFor[path]();
+        engine.markReadAfterPush.mockRejectedValue(new Error('db down'));
+        await run[path](batch(3));
+        expect(engine.markReadAfterPush).toHaveBeenCalledTimes(3);
+      });
+    });
+  }
+
+  it('still sends mail with a code on its own and leaves it out of the list', async () => {
+    dests = [limited()];
+    await send([plain(1, { snippet: mail.snippet }), plain(2), plain(3)]);
+    expect(summaries()).toEqual(['📥 Work &lt;me@work.example&gt; · 2 new messages\n• Alice: Plain 2']);
+    expect(messagesSent().filter(b => b.text.includes('<code>482913</code>'))).toHaveLength(1);
+    expect(marked()).toEqual(['p1', 'p2', 'p3']);
+  });
+  it('keeps code mail on the code destination while the rest is listed', async () => {
+    dests = [limited(), destination({ id: CODES, name: 'Codes', is_default: false, receives_codes: true, chat_id: '-1009', mark_read_after_push: false })];
+    await send([plain(1, { snippet: mail.snippet }), plain(2), plain(3)]);
+    expect(summaries()[0]).not.toContain('Plain 1');
+    expect(marked()).toEqual(['p2', 'p3']);
   });
 });
 
@@ -1599,10 +1698,10 @@ describe('where a push was accepted', () => {
     expect(pushed()).toEqual(expect.arrayContaining([['p1', DEFAULT_ID], ['p1', VIP_ID]]));
     expect(pushed()).toHaveLength(2);
   });
-  it('records none of the mail counted in one message', async () => {
+  it('records the mail listed in the count message', async () => {
     dests = [destination({ batch_limit: 1 })];
     await send([plain(1), plain(2), plain(3)]);
-    expect(pushed()).toEqual([['p3', DEFAULT_ID]]);
+    expect(pushed().sort()).toEqual([['p1', DEFAULT_ID], ['p2', DEFAULT_ID], ['p3', DEFAULT_ID]]);
   });
   it('records the code destination for mail that went only to the code topic', async () => {
     dests = [destination({ chat_id: GROUP }), codes()];
@@ -1615,11 +1714,11 @@ describe('where a push was accepted', () => {
     await send([mail]);
     expect(pushed()).toEqual([['m1', DEFAULT_ID]]);
   });
-  it('records the junk destination for mail judged spam, and none of the junk mail counted', async () => {
+  it('records the junk destination for mail judged spam, the listed mail included', async () => {
     dests = [destination(), junk({ batch_limit: 1 })];
     const many = [1, 2, 3].map(i => ({ ...spam, id: `j${i}`, uid: 50 + i, messageId: `<offer-${i}@spam.example>` }));
     await notifyTelegramJunk({ userId: 'u1', accountName: 'Gmail', source: 'verdict', messages: many });
-    expect(pushed()).toEqual([['j3', JUNK]]);
+    expect(pushed().sort()).toEqual([['j1', JUNK], ['j2', JUNK], ['j3', JUNK]]);
   });
   it('logs a record that fails and still delivers', async () => {
     query.mockImplementation(async (sql, params) => {

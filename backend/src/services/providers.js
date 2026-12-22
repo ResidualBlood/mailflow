@@ -60,6 +60,8 @@ export const PROVIDERS = {
     // pool of two, and folder status and the staleness probe reuse the pooled session (#805).
     poolSize: 2,
     secondaryOverPool: true,
+    // IDLE is late here: one more session looks for new mail this often (mailboxWatch.js).
+    mailboxWatchMs: 5000,
   },
   yahoo: {
     batchSize: 100, batchDelay: 2000, errorDelay: 30000, batchesPerConn: 10,

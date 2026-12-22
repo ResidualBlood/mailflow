@@ -33,6 +33,7 @@ import { truncateFilename } from '../utils/contentDisposition.js';
 import { BLOCK, WARN } from './attachmentExtensions.js';
 import { randomBytes, randomUUID } from 'crypto';
 import { PROVIDERS, providerProfile } from './providers.js';
+import { startMailboxWatch } from './mailboxWatch.js';
 export { PROVIDERS, providerProfile };
 
 
@@ -322,6 +323,10 @@ export function isServerLimitFailure(detail) {
   return isAuthFailure(detail)
     || /\[LIMIT\]|\[UNAVAILABLE\]|throttl|rate.?limit|too many|maximum number|number of connections|connection limit|over ?quota|bandwidth|temporar|try again/i.test(String(detail || ''));
 }
+
+// A row added after the new mail watch saw its mail can be newer than what another session with
+// the folder selected shows, so a pass that prunes on such a session's word spares it this long.
+const pruneCutoff = account => new Date(Date.now() - (providerProfile(account).mailboxWatchMs ? 2 * 60_000 : 0));
 
 // Stamp an account's last successful sync. Shared by both exits of syncMessages so they cannot
 // drift: a folder that turned out to be empty is still a SUCCESSFUL sync and must be stamped.
@@ -3193,6 +3198,8 @@ export class ImapManager {
     this._pendingFlagSync = new Set(); // accountId — flag sync was skipped because a full sync was running; drain after sync
     this._pendingNewMail = new Set(); // accountId — new mail (EXISTS) arrived while a sync was running; sync again after it
     this._statusPolls = new Map(); // accountId -> { timer, stopped, messages, uidNext } (statusPoll providers)
+    this._mailboxWatches = new Map(); // accountId -> startMailboxWatch handle (mailboxWatchMs providers)
+    this._mailboxBackoffs = new Map(); // accountId -> { ms, until }, kept across reconnects
     this._statusPollDegraded = new Set(); // accountId — INBOX polling slowed after an error
     // accountId -> how many times it was disconnected; a connect in flight stops when it changes.
     this._disconnectGeneration = new Map();
@@ -3671,6 +3678,92 @@ export class ImapManager {
     );
   }
 
+  // The looking session of a provider that announces new mail late (mailboxWatch.js). It outlives
+  // reconnects of the persistent connection and ends with a disconnect.
+  _startMailboxWatch(account) {
+    this._stopMailboxWatch(account.id);
+    const intervalMs = providerProfile(account).mailboxWatchMs;
+    if (!intervalMs || this._pollOnlyAccounts.has(account.id)) return;
+    const backoff = this._mailboxBackoffs.get(account.id) || { ms: 0, until: 0 };
+    this._mailboxBackoffs.set(account.id, backoff);
+    this._mailboxWatches.set(account.id, startMailboxWatch({
+      backoff,
+      label: logAccount(account),
+      intervalMs,
+      connect: () => this._connectWatchSession(account.id),
+      folders: () => this._watchedFolders(account.id),
+      open: (client, path) => raceTimeout(client.mailboxOpen(path, { readOnly: true }), 15000, 'Watch EXAMINE'),
+      paused: () => Date.now() < (this._connectCooldown.get(account.id)?.until || 0)
+        || this._secondaryConnectBlocked(account.id) || this.syncThrottleSkips.get(account.id) > 0,
+      onNewMail: (path, seen) => this._syncFromWatch(account, path, seen),
+    }));
+  }
+
+  _stopMailboxWatch(accountId) {
+    this._mailboxWatches.get(accountId)?.stop();
+    this._mailboxWatches.delete(accountId);
+  }
+
+  // Asked right before each login of the watch: a failure can be reported while one is set up.
+  _mailboxBackingOff(accountId) {
+    return Date.now() < (this._mailboxBackoffs.get(accountId)?.until || 0);
+  }
+
+  async _connectWatchSession(accountId) {
+    const { rows: [row] } = await raceTimeout(query('SELECT * FROM email_accounts WHERE id = $1 AND enabled', [accountId]), 10000, 'Watch account lookup');
+    if (!row) return null;
+    const account = await raceTimeout(ensureFreshToken(row), 15000, 'Watch token refresh');
+    const { resolved, policy } = await raceTimeout(resolveAccountHost(account), 15000, 'Watch host resolve');
+    // undefined: not now. null, above: the account is gone.
+    if (this._mailboxBackingOff(accountId)) return undefined;
+    return connectImapClient(account, resolved, { policy, disableAutoIdle: true }, 30000, 'New mail watch');
+  }
+
+  // INBOX, and Junk when a Telegram destination takes its mail.
+  async _watchedFolders(accountId) {
+    const { rows } = await query(`SELECT ${JUNK_PATH_SQL} AS junk_path FROM email_accounts a WHERE a.id = $1
+      AND EXISTS (SELECT 1 FROM telegram_destinations d WHERE d.user_id = a.user_id AND d.receives_junk AND d.enabled)`, [accountId]);
+    return rows[0]?.junk_path ? ['INBOX', rows[0].junk_path] : ['INBOX'];
+  }
+
+  // Sync what the watch saw, on a login of its own, which is sure to show it. False while another
+  // sync holds the folder; the watch asks again.
+  async _syncFromWatch(account, path, { validity, uidNext }) {
+    const synced = this._syncedUidNext?.get(`${account.id}\n${path}`);
+    if (synced?.validity === validity && synced.uidNext >= uidNext) return true;
+    const inbox = path === 'INBOX';
+    const busy = () => (inbox ? this.syncingAccounts.has(account.id) : this.onDemandSyncing.has(`${account.id}:${path}`));
+    const generation = this._disconnectGeneration.get(account.id);
+    // Settings and tokens as they are now, before any tick. A failed read backs the watch off.
+    const { rows: [row] } = await raceTimeout(query('SELECT * FROM email_accounts WHERE id = $1 AND enabled', [account.id]), 10000, 'Watch account lookup');
+    if (!row) return true;
+    Object.assign(account, row);
+    if (busy()) return false;
+    const started = Date.now();
+    let claimed = false;
+    // Claimed once logged in: a login that hangs must not hold up the sync on IDLE.
+    const claim = () => {
+      if (this._disconnectGeneration.get(account.id) !== generation || busy()) return false;
+      // No syncStartedAt: the staleness check would take a slow sync here for a hung IDLE connection.
+      if (inbox) this.syncingAccounts.add(account.id);
+      else this._tryClaimFolderSync(account.id, path);
+      return (claimed = true);
+    };
+    try {
+      const result = await this._syncInboxWithFreshLogin(account, path, inbox ? 20 : 50, claim, () => !this._mailboxBackingOff(account.id));
+      if (!claimed) return false;
+      console.log(`IMAP watch: ${logAccount(account)}/${path} UIDNEXT ${uidNext} synced in ${Date.now() - started} ms`);
+      if (!inbox) this.broadcast({ type: 'folders_synced', accountId: account.id }, account.user_id);
+      else if (result.insertedCount && !result.broadcastedNewMessages) this.broadcast({ type: 'sync_complete', accountId: account.id }, account.user_id);
+    } finally {
+      if (claimed && inbox) {
+        this.syncingAccounts.delete(account.id);
+        this._syncAgainIfMailArrived(account);
+      } else if (claimed) this._releaseFolderSync(account.id, path);
+    }
+    return true;
+  }
+
   // New-mail detection for statusPoll providers, over the persistent connection: no extra login.
   // With INBOX selected it sends NOOP, and the EXISTS that brings goes through the listener above:
   // STATUS of the selected mailbox may answer from the session's frozen view (RFC 3501 6.3.10;
@@ -3977,6 +4070,7 @@ export class ImapManager {
       const intervalMs = this.userSyncIntervalMs.get(account.user_id) || 60000;
       this._startSyncInterval(account, intervalMs);
       this._startStatusPoll(account);
+      this._startMailboxWatch(account);
       // Arm any plugin-declared background sync ticks whose isActive gate accepts this account
       // (e.g. GTD's label-folder tick when gtd_enabled). A plugin with no active tick for this
       // account starts no timer at all, so ticks stay inert when nobody uses the feature.
@@ -4034,6 +4128,7 @@ export class ImapManager {
     this._pendingFlagSync.delete(accountId);
     this._pendingNewMail.delete(accountId);
     this._stopStatusPoll(accountId);
+    this._stopMailboxWatch(accountId);
     const flagTimer = this._flagDebounceTimers.get(accountId);
     if (flagTimer) { clearTimeout(flagTimer); this._flagDebounceTimers.delete(accountId); }
     const expungeTimer = this._expungeDebounceTimers.get(accountId);
@@ -4336,12 +4431,15 @@ export class ImapManager {
     }
   }
 
-  async _syncInboxWithFreshLogin(account) {
+  async _syncInboxWithFreshLogin(account, folder = 'INBOX', limit = 20, ready = () => true, mayLogin = () => true) {
     let client = null;
     try {
       const fresh = await raceTimeout(ensureFreshToken(account), 15000, 'Fresh sync token refresh');
       const { resolved, policy } = await raceTimeout(resolveAccountHost(fresh), 15000, 'Fresh sync host resolve');
+      if (!mayLogin()) return { insertedCount: 0 };
       client = await connectImapClient(fresh, resolved, { policy }, 30000, 'Fresh sync connect');
+      // False syncs nothing, and the session is closed below.
+      if (!ready()) return { insertedCount: 0 };
       // syncMessages' own CONDSTORE modseq check is the "did anything change?" gate: it returns
       // cheaply when HIGHESTMODSEQ is unchanged, and runs the delta fetch on ANY change. We used
       // to pre-gate on a UID-watermark search here, but that only detected NEW mail — a flag
@@ -4349,7 +4447,7 @@ export class ImapManager {
       // desktop stayed stale until a manual refresh. modseq bumps on flag changes too, so
       // deferring the decision to syncMessages catches them.
       return await raceTimeout(
-        this.syncMessages(account, client, 'INBOX', 20, false, true),
+        this.syncMessages(account, client, folder, limit, false, true),
         55000,
         'Fresh sync wall-clock',
       );
@@ -4433,6 +4531,8 @@ export class ImapManager {
           this._attachIdleListeners(activeClient, syncAccount);
           this.connections.set(account.id, activeClient);
           this._startStatusPoll(account);
+          // A connect that failed outright never started one.
+          if (!this._mailboxWatches.has(account.id)) this._startMailboxWatch(account);
           await this._onReconnectSuccess(account);
           console.log(`Reconnected ${logAccount(syncAccount)}`);
         } catch (reconnErr) {
@@ -4971,7 +5071,7 @@ export class ImapManager {
         const lock = await client.getMailboxLock(path);
         try {
           if (String(client.mailbox?.uidValidity) !== String(observed.uidValidity)) return;
-          const cutoff = new Date();
+          const cutoff = pruneCutoff(account);
 
           // Flag state, only when it can be had at a sane cost. The full scan is what made
           // this pass impossible on a large folder: measured on a 34,159 message PurelyMail
@@ -9230,7 +9330,7 @@ export class ImapManager {
     // would look like an orphan. Excluding rows synced at/after the cutoff closes that
     // TOCTOU window without an extra IMAP round-trip. synced_at defaults to now() on
     // every insert; null-synced legacy rows are treated as old and stay eligible.
-    const reconcileStartedAt = new Date();
+    const reconcileStartedAt = pruneCutoff(account);
     // Only folders the server still advertises. A message row whose folder has been pruned
     // describes a mailbox that no longer exists, and trying to open it fails on every cycle.
     // syncFolders now removes those rows, so this is the second line of defence: it keeps a

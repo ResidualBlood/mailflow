@@ -95,6 +95,16 @@ describe('new mail watch', () => {
     await after(60_000);
   });
 
+  it.each([['UIDNEXT', { uidValidity: 1n }], ['UIDVALIDITY', { uidNext: 5 }], ['mailbox', undefined]])('takes an EXAMINE without a %s for a failure', async (_, mailbox) => {
+    deps.open.mockResolvedValue(mailbox);
+    await next();
+    await next();
+    await next();
+    expect(deps.onNewMail).not.toHaveBeenCalled();
+    expect(client.close).toHaveBeenCalled();
+    expect(deps.open).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['NONEXISTENT', 'TRYCREATE'])('keeps watching INBOX when the server says Junk is %s', async code => {
     const gone = Object.assign(new Error('Command failed'), { responseStatus: 'NO', serverResponseCode: code });
     deps.open.mockImplementation(async (c, path) => { if (path === 'Junk') throw gone; return { uidValidity: 1n, uidNext: server[path] }; });

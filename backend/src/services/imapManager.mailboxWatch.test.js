@@ -31,6 +31,7 @@ const JUNK = '[Gmail]/Spam';
 const gmail = { id: 'acct-g', user_id: 'u1', name: 'Gmail', imap_host: 'imap.gmail.com', imap_port: 993, imap_tls: true, enabled: true, protocol: 'imap', auth_user: 'u', auth_pass: 'enc', folder_mappings: {} };
 
 let server, cached, boundary, clients, mgr, account, junkDestination, enabled;
+let changes; // columns changed in the database since the watch started
 
 function session() {
   let selected = null;
@@ -84,12 +85,13 @@ beforeEach(() => {
   enabled = true;
   clients = [];
   account = { ...gmail };
+  changes = {};
   ImapFlow.mockImplementation(function () { const client = session(); clients.push(client); return client; });
   getConnectionPolicy.mockResolvedValue({ allowPrivateHosts: false, allowInsecureTls: false });
   resolveForConnection.mockResolvedValue({ host: '127.0.0.1', addresses: ['127.0.0.1'], servername: null });
   classifyAndTagMessage.mockResolvedValue({ verdict: 'ham' });
   query.mockImplementation(async (sql, params) => {
-    if (sql.startsWith('SELECT * FROM email_accounts WHERE id')) return { rows: enabled || !sql.includes('AND enabled') ? [{ ...gmail }] : [] };
+    if (sql.startsWith('SELECT * FROM email_accounts WHERE id')) return { rows: enabled || !sql.includes('AND enabled') ? [{ ...gmail, ...changes, enabled }] : [] };
     if (sql.includes('receives_junk')) return { rows: junkDestination ? [{ junk_path: JUNK }] : [] };
     if (sql.includes('SELECT uid_validity, highest_modseq')) return { rows: [{ uid_validity: '7', highest_modseq: null }] };
     if (sql.includes('INSERT INTO folders')) return { rows: [{ arrival_uid_next: boundary[params[1]] ?? 0 }] };
@@ -282,7 +284,93 @@ describe('Gmail new mail watch', () => {
   });
 });
 
+describe('the login for a watch sync', () => {
+  const resolved = { host: '127.0.0.1', addresses: ['127.0.0.1'], servername: null };
+  const started = async () => {
+    persistent();
+    mgr._startMailboxWatch(account);
+    await round();
+    server.INBOX.push(3);
+  };
+
+  it('leaves the sync on IDLE free while it hangs', async () => {
+    await started();
+    resolveForConnection.mockImplementationOnce(() => new Promise(() => {}));
+    await round();
+    await mgr._syncTick(account);
+    expect(pushed()).toEqual([3]);
+  });
+
+  it('syncs nothing, and leaves the other sync its claim, when one started meanwhile', async () => {
+    await started();
+    resolveForConnection.mockImplementationOnce(async () => { mgr.syncingAccounts.add(account.id); return resolved; });
+    await round();
+    expect(pushed()).toEqual([]);
+    expect(mgr.syncingAccounts.has(account.id)).toBe(true);
+    expect(logins().every(c => c.close.mock.calls.length)).toBe(true);
+    mgr.syncingAccounts.delete(account.id);
+    await round();
+    expect(pushed()).toEqual([3]);
+  });
+
+  it('syncs with the settings the database has by then', async () => {
+    await started();
+    const sync = vi.spyOn(mgr, 'syncMessages');
+    changes = { antispam_enabled: true };
+    await round();
+    expect(sync.mock.calls[0][0]).toMatchObject({ antispam_enabled: true });
+  });
+
+  it('is not tried for an account the database already has as disabled', async () => {
+    await started();
+    enabled = false;
+    const login = vi.spyOn(mgr, '_syncInboxWithFreshLogin');
+    await round();
+    expect(login).not.toHaveBeenCalled();
+  });
+});
+
 describe('a failed sync for the watch', () => {
+  const failLogins = error => {
+    const fresh = ImapFlow.getMockImplementation();
+    ImapFlow.mockImplementation(function () {
+      const client = fresh();
+      client.getMailboxLock.mockRejectedValue(error);
+      return client;
+    });
+    return () => ImapFlow.mockImplementation(fresh);
+  };
+
+  it('keeps its backoff when a reconnect starts the watch again', async () => {
+    mgr._startMailboxWatch(account);
+    await round();
+    server.INBOX.push(3);
+    const restore = failLogins(new Error('THROTTLED'));
+    await round();
+    restore();
+    await mgr.disconnectAccount(account.id);
+    mgr._startMailboxWatch(account);
+    const count = clients.length;
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(clients).toHaveLength(count);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(pushed()).toEqual([3]);
+  });
+
+  it('counts even when the watch was restarted while it ran', async () => {
+    mgr._startMailboxWatch(account);
+    await round();
+    server.INBOX.push(3);
+    const restore = failLogins(new Error('THROTTLED'));
+    resolveForConnection.mockImplementationOnce(async () => {
+      mgr._startMailboxWatch(account);
+      return { host: '127.0.0.1', addresses: ['127.0.0.1'], servername: null };
+    });
+    await round();
+    restore();
+    expect(mgr._mailboxBackoffs.get(account.id).ms).toBe(60_000);
+  });
+
   it.each([
     ['throttled', new Error('THROTTLED')],
     ['refused', Object.assign(new Error('Command failed'), { serverResponseCode: 'LIMIT', responseText: 'Rate limit hit' })],

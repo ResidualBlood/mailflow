@@ -3199,6 +3199,7 @@ export class ImapManager {
     this._pendingNewMail = new Set(); // accountId — new mail (EXISTS) arrived while a sync was running; sync again after it
     this._statusPolls = new Map(); // accountId -> { timer, stopped, messages, uidNext } (statusPoll providers)
     this._mailboxWatches = new Map(); // accountId -> startMailboxWatch handle (mailboxWatchMs providers)
+    this._mailboxBackoffs = new Map(); // accountId -> { ms, until }, kept across reconnects
     this._statusPollDegraded = new Set(); // accountId — INBOX polling slowed after an error
     // accountId -> how many times it was disconnected; a connect in flight stops when it changes.
     this._disconnectGeneration = new Map();
@@ -3683,7 +3684,10 @@ export class ImapManager {
     this._stopMailboxWatch(account.id);
     const intervalMs = providerProfile(account).mailboxWatchMs;
     if (!intervalMs || this._pollOnlyAccounts.has(account.id)) return;
+    const backoff = this._mailboxBackoffs.get(account.id) || { ms: 0, until: 0 };
+    this._mailboxBackoffs.set(account.id, backoff);
     this._mailboxWatches.set(account.id, startMailboxWatch({
+      backoff,
       label: logAccount(account),
       intervalMs,
       connect: () => this._connectWatchSession(account.id),
@@ -3721,23 +3725,32 @@ export class ImapManager {
     const synced = this._syncedUidNext?.get(`${account.id}\n${path}`);
     if (synced?.validity === validity && synced.uidNext >= uidNext) return true;
     const inbox = path === 'INBOX';
-    if (inbox ? this.syncingAccounts.has(account.id) : !this._tryClaimFolderSync(account.id, path)) return false;
-    // No syncStartedAt: the staleness check must not take a slow login here for a hung IDLE connection.
-    if (inbox) this.syncingAccounts.add(account.id);
+    const busy = () => (inbox ? this.syncingAccounts.has(account.id) : this.onDemandSyncing.has(`${account.id}:${path}`));
+    if (busy()) return false;
     const generation = this._disconnectGeneration.get(account.id);
+    // Settings and tokens as they are now: this may run before the next tick reads them.
+    if (!(await this._refreshLiveAccount(account))) return true;
     const started = Date.now();
+    let claimed = false;
+    // Claimed once logged in: a login that hangs must not hold up the sync on IDLE.
+    const claim = () => {
+      if (this._disconnectGeneration.get(account.id) !== generation || busy()) return false;
+      // No syncStartedAt: the staleness check would take a slow sync here for a hung IDLE connection.
+      if (inbox) this.syncingAccounts.add(account.id);
+      else this._tryClaimFolderSync(account.id, path);
+      return (claimed = true);
+    };
     try {
-      const result = await this._syncInboxWithFreshLogin(account, path, inbox ? 20 : 50,
-        () => this._disconnectGeneration.get(account.id) === generation);
+      const result = await this._syncInboxWithFreshLogin(account, path, inbox ? 20 : 50, claim);
+      if (!claimed) return false;
       console.log(`IMAP watch: ${logAccount(account)}/${path} UIDNEXT ${uidNext} synced in ${Date.now() - started} ms`);
       if (!inbox) this.broadcast({ type: 'folders_synced', accountId: account.id }, account.user_id);
       else if (result.insertedCount && !result.broadcastedNewMessages) this.broadcast({ type: 'sync_complete', accountId: account.id }, account.user_id);
     } finally {
-      if (!inbox) this._releaseFolderSync(account.id, path);
-      else {
+      if (claimed && inbox) {
         this.syncingAccounts.delete(account.id);
         this._syncAgainIfMailArrived(account);
-      }
+      } else if (claimed) this._releaseFolderSync(account.id, path);
     }
     return true;
   }
@@ -4409,14 +4422,14 @@ export class ImapManager {
     }
   }
 
-  async _syncInboxWithFreshLogin(account, folder = 'INBOX', limit = 20, wanted = () => true) {
+  async _syncInboxWithFreshLogin(account, folder = 'INBOX', limit = 20, ready = () => true) {
     let client = null;
     try {
       const fresh = await raceTimeout(ensureFreshToken(account), 15000, 'Fresh sync token refresh');
       const { resolved, policy } = await raceTimeout(resolveAccountHost(fresh), 15000, 'Fresh sync host resolve');
       client = await connectImapClient(fresh, resolved, { policy }, 30000, 'Fresh sync connect');
-      // Disabled or deleted during the login: sync nothing, and close the session below.
-      if (!wanted()) return { insertedCount: 0 };
+      // False syncs nothing, and the session is closed below.
+      if (!ready()) return { insertedCount: 0 };
       // syncMessages' own CONDSTORE modseq check is the "did anything change?" gate: it returns
       // cheaply when HIGHESTMODSEQ is unchanged, and runs the delta fetch on ANY change. We used
       // to pre-gate on a UID-watermark search here, but that only detected NEW mail — a flag

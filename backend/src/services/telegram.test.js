@@ -923,6 +923,80 @@ describe('no AI for mail with a verification code', () => {
   });
 });
 
+describe('no AI for mail that may carry a code split in groups', () => {
+  const action = { id: 'act-research', label: 'Research note', prompt: 'Explain' };
+  const codes = () => destination({ id: '00000000-0000-4000-8000-0000000000c1', name: 'Codes', is_default: false, receives_codes: true, message_thread_id: '9', revision: 'rev-codes' });
+  const withAction = [[{ ai: 'on', aiActionId: 'act-research' }]];
+  const sentFor = async (snippet, routes) => {
+    fetchMock.mockClear();
+    clearTelegramQueues();
+    clearTelegramAnnouncements();
+    await send([{ ...mail, snippet }], routes);
+    return messagesSent();
+  };
+  beforeEach(() => { prefs.ai_actions = [action]; counting(); dests = [destination(), codes()]; });
+
+  it.each([
+    'Your verification code is 482 913.',
+    'Your verification code is 482-913',
+    'Your security code: 1234 5678',
+    'Your code is\u00a0482\u00a0913',
+    'Login code: 482\u202f913',
+    'Your code is 48 29 13',
+    '验证码：482 913，5分钟内有效',
+    '您的验证码是 482–913',
+    '验证码：482 913 5分钟内有效',
+    '验证码：1234 5678 5分钟内有效',
+    '验证码：482\t913',
+    '验证码：482  913',
+    '验证码\u3000482\u3000913',
+    '验证码：482 913 15:30 前有效',
+    'OTP: 482 913 30 sec remaining',
+    '您的验证码：482 913（5分钟内有效）',
+    'Enter this code to sign in.\n\n482 913\n\nIt expires soon.',
+    'Your one-time passcode\n  1234 5678  \nDo not share it.',
+    '482 913 is your Google verification code',
+    '482-913 是您的登录码',
+    '482 913\nUse this code to continue.',
+    'Use the code below to sign in to your account:\n482 913',
+    'Your login code: **** 1234 5678 ****',
+    '验证码：482 913。客服电话：010-1234 5678',
+    'Your security code for card ending in 1234 is 482 913',
+    'Your OTP is 482 913 for card XXXX 1234.',
+    'Your verification code is 482 913. Total: USD 1250.',
+  ])('gives %j to no AI and sends it as before', async snippet => {
+    const before = await sentFor(snippet, [[{ ai: 'off' }]]);
+    for (const routes of [[[{}]], withAction]) {
+      expect(await sentFor(snippet, routes)).toEqual(before);
+    }
+    expect(completeText).not.toHaveBeenCalled();
+    expect(edits()).toEqual([]);
+  });
+
+  it('looks at everything an AI action reads, past where the code search stops', async () => {
+    for (const code of ['482913', '482 913']) {
+      bodies = [{ id: 'm1', body_text: `${'word '.repeat(4_400)}Your verification code is ${code}.` }];
+      await sentFor('Hello,', withAction);
+    }
+    expect(completeText).not.toHaveBeenCalled();
+  });
+
+  it('counts a keyword in the subject for a number that opens the body', async () => {
+    await send([{ ...mail, subject: 'Your sign-in code', snippet: 'Here it is: 482 913' }], withAction);
+    expect(completeText).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'Please send the Q3 numbers by Friday.',
+    'Call us on 400 820 8820 before Friday.',
+    'The code review is on Friday, room 12.',
+    `Use the code of conduct. ${'word '.repeat(60)}Call 400 820 8820.`,
+  ])('still summarizes %j', async snippet => {
+    await sentFor(snippet, withAction);
+    expect(completeText).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('verification code destination', () => {
   const GROUP = '-1001234567890';
   const CODES = '00000000-0000-4000-8000-0000000000c1';

@@ -81,6 +81,20 @@ export function extractVerificationCode(text) {
   return best?.code || null;
 }
 
+// Only decides what AI may not see, so it errs towards yes: a miss hands a code to a provider, a
+// false alarm costs a summary. Topic and the code shown stay with extractVerificationCode.
+const SPLIT_DIGITS = /\d(?:[\s\u200b\p{Pd}\u2212]*\d){3,}/gu;
+const SPLIT_CODE_REACH = 200;
+
+export function mayCarryCode(subject, body) {
+  const text = `${String(subject || '').slice(0, 200)}\n${String(body).slice(0, AI_ACTION_CONTENT_MAX)}`;
+  // extractVerificationCode stops after 20 000 characters; an AI action reads further.
+  if (extractVerificationCode(text.slice(-20_000))) return true;
+  return [...text.matchAll(CODE_KEYWORDS)].some(({ 0: keyword, index }) =>
+    text.slice(Math.max(0, index - SPLIT_CODE_REACH), index + keyword.length + SPLIT_CODE_REACH)
+      .match(SPLIT_DIGITS)?.some(digits => /\D/.test(digits)));
+}
+
 const flat = (value, max) => clip(String(value ?? '').replace(/\s+/g, ' ').trim(), max);
 
 const locales = {
@@ -892,11 +906,16 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
   };
 
   // whole: the notification went out complete, as the one message that an edit can then replace.
-  // Mail with a verification code is never given to an AI provider, whatever its rule asks.
+  // Mail that has, or may have, a verification code is never given to an AI provider, whatever its
+  // rule asks.
   const followUp = async (target, item, content, fields, sent, whole) => {
     const mode = aiMode(item.route);
     const text = content.text || content.snippet;
     if (content.code || mode === 'off' || !text) return {};
+    if (mayCarryCode(alertMessages[item.index].subject, text)) {
+      console.info(`Telegram AI skipped for message ${alertMessages[item.index].id}: it may carry a verification code`);
+      return {};
+    }
     const input = { subject: alertMessages[item.index].subject, from: senders[item.index], content: text };
     let action = null;
     if (item.route.aiActionId) {

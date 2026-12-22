@@ -242,17 +242,17 @@ export function telegramParts(html, { split = true, language } = {}) {
 
 // MailFlow's own page for a mail: by Message-ID, which still finds it after a move, else by row id
 // (also for a Message-ID too long to put in a link). None without a usable APP_URL.
-function originalLink(message, row) {
+function originalLink(message, row, byId = false) {
   const root = webhookLink();
-  const messageId = row?.message_id || message.messageId;
+  const messageId = byId ? null : row?.message_id || message.messageId;
   const ref = messageId && messageId.length <= 500 ? messageId : message.id;
   return root && ref ? `${root}?m=${encodeURIComponent(String(ref).toWellFormed())}` : null;
 }
 
 // The one message standing for the mail above a destination's limit: the count, then the sender and
 // subject of as many as fit in a single message. listed are the messages with a line in it, the only
-// ones that count as delivered on their own. A listed subject links to its mail where the Bot API's
-// byte limit leaves room for the markup, which never costs a line.
+// ones that count as delivered on their own. Each listed subject links to its mail, and the markup
+// never costs a line: by row id, and by Message-ID where the Bot API's byte limit leaves room.
 function overflowMessage(title, messages, language, linkOf) {
   const rest = n => `<i>${escapeHtml(localeText(language).unlisted.replace('{n}', String(n)))}</i>`;
   const room = TELEGRAM_TEXT_LIMIT - 2 - (visibleLength(rest(messages.length)) + 1);
@@ -271,15 +271,18 @@ function overflowMessage(title, messages, language, linkOf) {
   const tail = listed.length < messages.length ? [rest(messages.length - listed.length)] : [];
   const join = () => [title, ...lines.map(l => l.head + l.subject), ...tail].join('\n');
   let spare = TELEGRAM_TEXT_BYTES - 16 - Buffer.byteLength(join());
-  listed.forEach((message, i) => {
-    const url = linkOf(message);
+  const subjects = lines.map(l => l.subject);
+  // Puts the link on line i when the bytes it adds over what is there now still fit.
+  const link = (i, url) => {
     if (!url) return;
-    const linked = `<a href="${escapeHtml(url)}">${lines[i].subject}</a>`;
+    const linked = `<a href="${escapeHtml(url)}">${subjects[i]}</a>`;
     const cost = Buffer.byteLength(linked) - Buffer.byteLength(lines[i].subject);
     if (cost > spare) return;
     spare -= cost;
     lines[i].subject = linked;
-  });
+  };
+  listed.forEach((message, i) => link(i, linkOf(message, true)));
+  listed.forEach((message, i) => link(i, linkOf(message)));
   return { text: join(), listed };
 }
 
@@ -1073,7 +1076,7 @@ async function deliverNewMail({ userId, accountName, started, destinations, junk
       if (!overflow.length) return null;
       const total = contents.filter(c => !c.code).length;
       const { text, listed } = overflowMessage(`📥 ${escapeHtml(webhookText(language, { account: flat(accountName || 'MailFlow', 200), count: total }).title)}`, overflow, language,
-        message => originalLink(message, rows.get(message.id)));
+        (message, byId) => originalLink(message, rows.get(message.id), byId));
       const count = await sendParts(target, text, { parseMode: 'HTML', split: false, language, check: stillCurrent(userId, target.row) });
       if (count.error) console.warn(`Telegram message count to destination ${target.row.id} failed for user ${userId}: ${count.error}`);
       if (count.sent.length) await settleListed(userId, target.row, listed, count.sent);
@@ -1204,7 +1207,7 @@ export async function notifyTelegramJunk({ userId, accountName, source, messages
     const counted = (await Promise.all(contents)).map((c, index) => (!c.code && index < fresh.length - limit ? index : -1)).filter(i => i >= 0);
     if (counted.length) {
       const { text: list, listed } = overflowMessage(`🗑 ${escapeHtml(webhookText(language, { account: flat(label, 200), count: counted.length }).title)}`,
-        counted.map(index => fresh[index]), language, message => originalLink(message, rows.get(message.id)));
+        counted.map(index => fresh[index]), language, (message, byId) => originalLink(message, rows.get(message.id), byId));
       const count = await sendParts(junkTarget, list, { parseMode: 'HTML', split: false, language, check: stillCurrent(userId, junkTarget.row, 'junk') });
       if (count.error) console.warn(`Telegram junk count to destination ${junkTarget.row.id} failed for user ${userId}: ${count.error}`);
       for (const index of counted) freshClaims[index](count.sent.length > 0);

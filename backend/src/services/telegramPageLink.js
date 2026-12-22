@@ -1,12 +1,9 @@
 import { Parser } from 'htmlparser2';
 
-// The page a notification mail is about (issue, pull request, CI run, ...), linked from the title
-// of its Telegram message. Only https links on the sender's own domain count, so mail cannot borrow
-// another site's name (TELEGRAM_PAGE_HOSTS adds a host for one sender address), and only the path and
-// a comment anchor are kept: query strings carry tokens.
-// When it is not clear which page is meant there is no link.
+// The issue, pull request, CI run, ... a notification is about, linked from its title. Only https on
+// the sender's domain (or a paired host, below), path and comment anchor only; none when unclear.
 
-// The match is the page linked to; what a lookahead allows after it is dropped.
+// What a lookahead allows after the match is dropped from the link.
 const PAGES = [
   ['numbered', /^\/[\w.-]+\/[\w.-]+\/(?:issues|pulls?|discussions)\/(\d+)(?=(?:\/(?:files|changes|commits)(?:\/[0-9a-f.]+)?)?$)/],
   ['numbered', /^\/issues\/(\d+)$/], // Redmine
@@ -14,7 +11,9 @@ const PAGES = [
   ['release', /^\/[\w.-]+\/[\w.-]+\/releases\/tag\/([\w.+%-]+)$/],
   ['commit', /^\/[\w.-]+\/[\w.-]+\/commit\/[0-9a-f]{7,64}$/],
 ];
-const ANCHOR = /^#[a-z]+(?:[-_]r?)?\d+$/i; // #issuecomment-1, #discussion_r2, #note-3
+// Only the anchors trackers point at a comment or event with; anything else could carry a token.
+const ANCHOR = /^#(?:(?:issuecomment|pullrequestreview|discussioncomment|commitcomment|event|note|change)-|discussion_r|r)\d+$/;
+const MAX_URL = 600; // a longer one could push the message over Telegram's limits
 const PLAIN_URL = /https:\/\/[^\s<>"'()[\]（）「」【】《》，。；：！？、]+/gi;
 const SCAN_LIMIT = 200_000;
 
@@ -34,7 +33,7 @@ const pairedHosts = sender => String(process.env.TELEGRAM_PAGE_HOSTS || '').toLo
 function page(raw, trusted) {
   let url;
   try { url = new URL(raw); } catch { return null; }
-  if (url.protocol !== 'https:' || !trusted(url.hostname)) return null;
+  if (url.protocol !== 'https:' || !trusted(url.hostname) || url.pathname.length + url.origin.length > MAX_URL) return null;
   const path = url.pathname.replace(/\/$/, '');
   for (const [kind, pattern] of PAGES) {
     const match = pattern.exec(path);
@@ -52,25 +51,30 @@ function only(pages) {
 
 export function pageLink({ subject, fromEmail, html, text }) {
   const sender = String(fromEmail || '').toLowerCase();
-  const domain = sender.split('@')[1];
-  if (!domain?.includes('.')) return null;
+  const [local, domain, more] = sender.split('@');
+  if (!local || more !== undefined || !domain?.includes('.')) return null;
   const paired = pairedHosts(sender);
   const trusted = host => host === domain || host.endsWith(`.${domain}`) || paired.includes(host);
   const title = String(subject || '');
-  // "[owner/repo]" as GitHub and Gitea write it. A number is "[Project - Bug #1]" (Redmine) or the
-  // last one in the subject, which is where the others put theirs.
-  const repo = /\[([\w.-]+\/[\w.-]+)\]/.exec(title)?.[1].toLowerCase();
-  const number = (/\[[^\]]*#(\d+)\]/.exec(title) || [...title.matchAll(/#(\d+)/g)].pop())?.[1];
+  const repo = /\[([\w.-]+\/[\w.-]+)\]/.exec(title)?.[1].toLowerCase(); // as GitHub and Gitea write it
   const pages = links(html, text).map(link => page(link, trusted))
     .filter(p => p && (!repo || p.path.toLowerCase().startsWith(`/${repo}/`)));
+  const named = number => pages.filter(p => p.kind === 'numbered' && p.id === number);
+  const runsOnly = pages.every(p => p.kind === 'run');
+  // The subject's own number, "[Project - Bug #1]" or a closing "(#1)", "(PR #1)", "(Issue #1)", is
+  // that page or nothing; only a bare "(#1)" may also be the failed run of pull request #1.
+  const redmine = /^(?:re:\s*)?\[[^\]]*#(\d+)\]/i.exec(title);
+  const suffix = /\((?:(issue|pr|discussion) )?#(\d+)\)\s*$/i.exec(title);
+  const own = redmine?.[1] || suffix?.[2];
+  if (own) {
+    if (named(own).length) return only(named(own));
+    return !suffix?.[1] && runsOnly ? only(pages) : null;
+  }
   const words = title.split(/[\s()[\]:]+/);
   const release = only(pages.filter(p => p.kind === 'release' && words.includes(p.id)));
   if (release) return release;
-  if (number) {
-    const named = pages.filter(p => p.kind === 'numbered' && p.id === number);
-    if (named.length) return only(named);
-    // A failed run of pull request #1 links its run; any other page would be some other subject.
-    if (pages.some(p => p.kind !== 'run')) return null;
-  }
-  return only(pages);
+  // A number mentioned elsewhere still rules out the pages of other numbers.
+  const mentioned = [...title.matchAll(/#(\d+)/g)].pop()?.[1];
+  if (mentioned && named(mentioned).length) return only(named(mentioned));
+  return !mentioned || runsOnly ? only(pages) : null;
 }

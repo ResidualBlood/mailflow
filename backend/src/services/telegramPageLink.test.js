@@ -71,8 +71,29 @@ describe('pageLink', () => {
     expect(pageLink({ fromEmail: '', subject: 'x', html: a(ISSUE) })).toBeNull();
   });
 
+  it('holds to the number at the end of the subject over a release, a run or another number', () => {
+    const base = 'https://github.example/acme/app';
+    const comment = `${ISSUE}#issuecomment-7`;
+    expect(github('[acme/app] Bug in v1.2.0 (Issue #12)', { html: a(comment, `${base}/releases/tag/v1.2.0`) })).toBe(comment);
+    expect(github('[acme/app] [Fix #3] Regression (PR #12)', { html: a(`${base}/issues/3`, comment) })).toBe(comment);
+    expect(github('[acme/app] Sync (Issue #12)', { html: a(`${base}/actions/runs/9`) })).toBeNull();
+    expect(github('[acme/app] Sync #14 again', { html: a(ISSUE) })).toBeNull();
+  });
+
+  it('gives no link to an address that is not one plain mailbox, or to an oversized page', () => {
+    const html = a('https://other.example/acme/app/issues/12');
+    expect(pageLink({ fromEmail: 'alerts@other.example@sender.example', subject: 'x', html })).toBeNull();
+    expect(github('[acme/app] Release', { html: a(`https://github.example/acme/app/releases/tag/${'x'.repeat(33_000)}`) })).toBeNull();
+  });
+
+  it('takes the comment over an anchor that points at none', () => {
+    expect(github('[acme/app] Sync (Issue #12)', { html: a(`${ISSUE}#issue-12`, `${ISSUE}#issuecomment-77`) })).toBe(`${ISSUE}#issuecomment-77`);
+  });
+
   it('keeps no user name, query string or unknown anchor', () => {
-    expect(github('[acme/app] Sync (Issue #12)', { html: a('https://user:SECRET@github.example/acme/app/issues/12?t=SECRET#token=SECRET') })).toBe(ISSUE);
+    for (const anchor of ['#token=SECRET', '#token-123456']) {
+      expect(github('[acme/app] Sync (Issue #12)', { html: a(`https://user:SECRET@github.example/acme/app/issues/12?t=SECRET${anchor}`) })).toBe(ISSUE);
+    }
   });
 
   it('gives no link when it is not clear which page is meant', () => {

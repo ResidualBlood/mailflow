@@ -2261,7 +2261,9 @@ describe('links in the message header', () => {
     const bare = await list();
     expect(linked.split('\n')).toHaveLength(bare.split('\n').length);
     expect(linked.replace(/<\/?a[^>]*>/g, '')).toBe(bare);
-    expect(linked.match(/<a /g).length).toBeGreaterThan(5);
+    const hrefs = [...linked.matchAll(/<a href="([^"]+)">/g)].map(m => new URL(m[1]).searchParams.get('m'));
+    expect(hrefs).toHaveLength(linked.split('\n').filter(line => line.startsWith('• ')).length);
+    expect(hrefs.some(ref => ref.startsWith('<')) && hrefs.some(ref => /^p\d+$/.test(ref))).toBe(true);
     expect(Buffer.byteLength(linked)).toBeLessThanOrEqual(TELEGRAM_TEXT_BYTES - 16);
   });
 });

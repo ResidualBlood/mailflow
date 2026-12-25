@@ -86,7 +86,7 @@ export function extractVerificationCode(text) {
 // Only decides what AI may not see, so it errs towards yes: a miss hands a code to a provider, a
 // false alarm costs a summary. Topic and the code shown stay with extractVerificationCode.
 // A digit or a CJK character may touch a keyword, as in text taken from HTML; a Latin letter may not.
-const MAYBE_KEYWORDS = new RegExp(CODE_KEYWORDS.source.replace(/\\b(\w+)\\b/g, '(?<![A-Za-z])$1s?(?![A-Za-z])'), 'gi');
+const MAYBE_KEYWORDS = new RegExp(`${CODE_KEYWORDS.source}|安全代码|安全代碼|\\bPIN\\b`.replace(/\\b(\w+)\\b/g, '(?<![A-Za-z])$1s?(?![A-Za-z])'), 'gi');
 const MAYBE_CODE = /\p{Nd}(?:[ \p{Pd}\u2212]*\p{Nd}){3,}|(?=[A-Z]{0,3}\p{Nd})[A-Z\p{Nd}]{4}/gu;
 const MAYBE_CODE_REACH = 200;
 

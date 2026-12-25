@@ -964,6 +964,12 @@ describe('no AI for mail that may carry a code split in groups', () => {
     'Your security code for card ending in 1234 is 482 913',
     'Your OTP is 482 913 for card XXXX 1234.',
     'Your verification code is 482 913. Total: USD 1250.',
+    '您的安全代码是 482913',
+    '您的安全代碼：482 913',
+    'Enter the confirmation PIN below: 482913',
+    'Your verification pin is 482-913.',
+    'Security PIN: 123456',
+    '个人识别码 (PIN) 482913',
   ])('gives %j to no AI and sends it as before', async snippet => {
     const before = await sentFor(snippet, [[{ ai: 'off' }]]);
     for (const routes of [[[{}]], withAction]) {
@@ -999,6 +1005,11 @@ describe('no AI for mail that may carry a code split in groups', () => {
     ['a soft hyphen inside the keyword', 'Your co\u00adde is 482 913'],
     ['a zero-width space as the only gap before the keyword', 'Your\u200bcode\u200b482913x'],
     ['a plural keyword', 'Your recovery codes: 4829 1375'],
+    ['a full-width PIN keyword', '\uff30\uff29\uff2e 482913'],
+    ['a soft hyphen inside PIN', 'Your P\u00adIN is 482913'],
+    ['a PIN touching digits in HTML text', '个人识别码PIN482913'],
+    ['a plural PIN keyword', 'Your backup PINs: 4829 1375'],
+    ['a zero-width space inside 安全代码', '您的安\u200b全\u200b代\u200b码是 482913'],
   ])('keeps from AI a code hidden by %s', async (_, body) => {
     bodies = [{ id: 'm1', body_text: body }];
     for (const routes of [[[{}]], withAction]) await sentFor('Hello,', routes);
@@ -1019,12 +1030,26 @@ describe('no AI for mail that may carry a code split in groups', () => {
     expect(completeText).not.toHaveBeenCalled();
   });
 
+  it('counts 安全代码 in the subject for a code that opens the body', async () => {
+    await send([{ ...mail, subject: '个人 Microsoft 帐户安全代码', snippet: '使用下面的内容进行验证：4829137' }], withAction);
+    expect(completeText).not.toHaveBeenCalled();
+  });
+
   it.each([
     'Please send the Q3 numbers by Friday.',
     'Call us on 400 820 8820 before Friday.',
     'The code review is on Friday, room 12.',
     `Use the code of conduct. ${'word '.repeat(60)}Call 400 820 8820.`,
     'The footprint and Unicode notes: room 4829.',
+    'Your shipping tracking 482913 is ready.',
+    'Message pinned at 14:30, ref 482913.',
+    'Let us spin up build 482913 today.',
+    'Share your opinion on ticket 482913.',
+    'Your shopping cart has 482913 points.',
+    'Pioneer model 482913 release notes.',
+    '请妥善保管您的安全代码，切勿透露给他人。',
+    'Your confirmation PIN is required to continue.',
+    `Your PIN policy changed. ${'word '.repeat(60)}Call 400 820 8820.`,
   ])('still summarizes %j', async snippet => {
     await sentFor(snippet, withAction);
     expect(completeText).toHaveBeenCalledTimes(1);
